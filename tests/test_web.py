@@ -70,6 +70,8 @@ def test_worksheet_save_copy_and_review_snapshot(client):
     assert not review["issues"]
     sheets = {sheet["name"]: sheet for sheet in review["sheets"]}
     assert sheets["Transfers"]["rows"][0][:5] == ["0999", "0999", "PROVS", 157000, "BM"]
+    assert sheets["Transfers"]["provision_cap_rows"] == [0]
+    assert review["skill_omissions"] == []
     assert sheets["Tribes_Activities"]["rows"][0][-2:] == ["TRAP", 10]
     result = client.post(path + "/export?variant=B", json={"digest": review["digest"]})
     assert result.status_code == 200
@@ -86,6 +88,50 @@ def test_worksheet_save_copy_and_review_snapshot(client):
     assert client.get(path + "/review?variant=B").json()["changed"]
     assert client.post(path + "/export?variant=B", json={"digest": review["digest"]}).status_code == 409
     assert client.get(path).json()["worksheet"]["0999"]["orders"]["cap"] == 157000
+
+
+def test_review_advises_active_tribes_and_tracks_generated_caps(client, cfg):
+    base = "/api/planner/906-06"
+    conn = db.connect(cfg.db_path)
+    try:
+        conn.executemany("INSERT INTO unit (id, kind) VALUES (?, ?)",
+                         [("1999", "Tribe"), ("0999g1", "Garrison"), ("0999f1", "Fleet"), ("0999c1", "Courier")])
+        plans.add(conn, "906-06", "1999", "move", "N")
+        plans.add(conn, "906-06", "0999", "move", "N", variant="B")
+    finally:
+        conn.close()
+
+    def save(unit, orders, revision=0):
+        response = client.put(f"{base}/worksheet/{unit}", json={"revision": revision, "orders": orders})
+        assert response.status_code == 200, response.text
+
+    cap_order = {"cap": 0, "skills": ["", " "],
+                 "transfers": [{"to": "0999", "good": "PROVS", "qty": 1200, "phase": "BM"}]}
+    save("0999", cap_order)
+    for unit in ("0999g1", "0999f1", "0999c1"):
+        save(unit, {"rows": [["Hunting", 40, None]]})
+    for unit in ("2999", "0999e1"):
+        response = client.post(base + "/create-unit", json={"unit": unit, "from": "0999"})
+        assert response.status_code == 200, response.text
+
+    review = client.get(base + "/review").json()
+    assert not review["issues"]
+    assert review["skill_omissions"] == [{"unit": "0999", "confirmed": False}, {"unit": "2999", "confirmed": False}]
+    transfers = next(sheet for sheet in review["sheets"] if sheet["name"] == "Transfers")
+    assert transfers["rows"] == [["0999", "0999", "PROVS", 1200, "BM", None], ["0999", "0999", "PROVS", 0, "BM", None]]
+    assert transfers["provision_cap_rows"] == [1]
+    assert client.post(base + "/export", json={"digest": review["digest"]}).status_code == 200
+
+    save("0999", {**cap_order, "skill_omission_confirmed": True}, revision=1)
+    confirmed = client.get(base + "/review").json()
+    assert confirmed["skill_omissions"] == [{"unit": "0999", "confirmed": True}, {"unit": "2999", "confirmed": False}]
+    assert confirmed["sheets"] == review["sheets"]
+
+    save("0999", {**cap_order, "skills": ["Economics"]}, revision=2)
+    assert client.get(base + "/review").json()["skill_omissions"] == [{"unit": "2999", "confirmed": False}]
+    move_only = client.get(base + "/review?variant=B").json()
+    assert move_only["skill_omissions"] == []
+    assert client.post(base + "/export?variant=B", json={"digest": move_only["digest"]}).status_code == 200
 
 
 def test_planned_element_can_receive_stock_and_scout(client):

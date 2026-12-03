@@ -2919,7 +2919,7 @@ function unitSheet(u) {
       </div>
     </div>
     <div class="cards">
-      <div class="card"><h3>Report checks</h3>${checkList(u.checks)}</div>
+      <div class="card"><h3>Report checks</h3><div id="plReportChecks" aria-live="polite">${PlannerOrders.reportChecks(u, state.planner)}</div></div>
       <div class="card"><h3>People</h3>${people}</div>
       <div class="card"><h3>Weight</h3>${load}</div>
       <div class="card wide"><h3>Goods history</h3>${goodsHistory(u)}</div>

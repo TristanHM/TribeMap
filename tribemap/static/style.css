@@ -313,7 +313,7 @@ body.planner .maponly, body:not(.planner) .planneronly { display: none !importan
 #planner .pl-stat strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
 #planner .pl-phase, #planner .pl-review-unit + .pl-review-unit { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 #planner .pl-inline { color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline; }
-#planner .pl-flag { color: #a0331b; }
+#planner .pl-flag, #planner .pl-order-table small.pl-flag { color: #a0331b; }
 #planner .pl-field { display: grid; gap: 4px; margin-bottom: 10px; }
 #planner .pl-field textarea { resize: vertical; font: inherit; width: 100%; }
 #planner .pl-skill-details { margin: -3px 0 14px; }

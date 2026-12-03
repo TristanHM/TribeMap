@@ -509,6 +509,24 @@ def test_sidebar_exports_orders_from_the_planner(page):
     assert page.is_hidden("#exportWxx")
     page.locator(".pl-order-nav").get_by_role("button", name="Transfers").click()
     page.get_by_role("spinbutton", name="Provision cap").fill("157321")
+    review = page.locator(".pl-order-nav").get_by_role("button", name="Review", exact=True)
+    review.click()
+    page.locator(".pl-export-sheet summary").filter(has_text="Transfers").click()
+    assert page.get_by_text("Keep at most 157,321 provisions before movement", exact=True).is_visible()
+    reminder = page.get_by_text("No skill attempts entered for this tribe.")
+    reminder.wait_for()
+    assert page.get_by_role("button", name="Download paste-in workbook").is_enabled()
+    page.get_by_role("button", name="Omit this turn").click()
+    page.get_by_text("Skill attempts intentionally omitted.").wait_for()
+    page.evaluate("loadAll(true)")
+    page.get_by_text("Skill attempts intentionally omitted.").wait_for()
+    page.get_by_role("button", name="Restore reminder").click()
+    reminder.wait_for()
+    page.get_by_role("button", name="Open Skills").click()
+    page.get_by_label("Attempt 1").select_option("Economics")
+    review.click()
+    page.get_by_role("button", name="Download paste-in workbook").wait_for()
+    assert reminder.count() == 0
     with page.expect_download() as result:
         page.get_by_role("button", name="Export Orders (.xlsx)", exact=True).click()
     download = result.value
@@ -524,6 +542,41 @@ def test_sidebar_exports_orders_from_the_planner(page):
     page.click("#tabMap")
     assert page.is_visible("#exportWxx")
     assert page.is_hidden("#exportOrders")
+
+
+def test_gm_actions_tab_links_to_other_units_and_keeps_ownership(page):
+    page.click("#tabPlanner")
+    page.locator(".pl-order-nav").get_by_role("button", name="GM Actions", exact=True).click()
+    assert page.get_by_text("No GM actions entered in this plan.", exact=True).is_visible()
+
+    page.evaluate("""async () => {
+      const planner = "/api/planner/906-06";
+      await api(planner + "/create-unit", {json: {unit: "1999", from: "0999", name: "Supply"}});
+      const data = await api(planner);
+      const worksheet = data.worksheet["1999"];
+      await api(planner + "/worksheet/1999", {method: "PUT", json: {
+        revision: worksheet.revision,
+        orders: {...worksheet.orders, gm: ["Confirm the meeting house.", " ", "Send the Fair prices."]}
+      }});
+      await api(planner + "/worksheet/2999", {method: "PUT", json: {
+        revision: 0, orders: {gm: ["Check the trade offer."]}
+      }});
+      await loadPlanner();
+    }""")
+    assert page.get_by_text("No GM actions entered for this unit.", exact=True).is_visible()
+    assert page.locator('textarea[data-pl-text="gm"]').count() == 0
+    page.get_by_role("button", name="1999 \u00b7 2 GM actions", exact=True).click()
+    action = page.get_by_role("textbox", name="GM action 1", exact=True)
+    assert action.input_value() == "Confirm the meeting house."
+    assert page.locator("tr.unit.on").get_attribute("data-plunit") == "1999"
+    action.fill("Confirm the completed meeting house.")
+    page.get_by_role("button", name="2999 \u00b7 1 GM action", exact=True).click()
+    gm_sheet = page.locator('details[data-pl-review-sheet="GM Actions"]')
+    gm_sheet.locator("tbody").wait_for()
+    assert gm_sheet.get_attribute("open") is not None
+    assert gm_sheet.locator("tbody tr").all_text_contents() == [
+        "1999Confirm the completed meeting house.", "1999Send the Fair prices.", "2999Check the trade offer."
+    ]
 
 
 def test_transfer_buttons_add_draft_rows_without_recipients(page):
@@ -556,12 +609,26 @@ def test_planner_worker_shortcuts_respect_shared_skill_limit(page):
     assert fields.first.input_value() == "5"
     max_buttons.last.click()
     assert fields.last.input_value() == "5" and max_buttons.first.is_disabled()
-    assert page.get_by_role("button", name="Tanning: Add one worker", exact=True).first.is_disabled()
+    plus = page.get_by_role("button", name="Tanning: Add one worker", exact=True).first
+    plus.click()
+    assert fields.first.input_value() == "6"
+    limit = page.locator("[data-pl-worker-limit]").first
+    assert "11 / 10 workers" in limit.inner_text()
+    assert limit.evaluate("(node) => getComputedStyle(node).color") == "rgb(160, 51, 27)"
+    report_warning = page.locator("#plReportChecks li.warn").get_by_text("Tanning 1 allows 10 workers", exact=False)
+    assert report_warning.is_visible()
+    page.get_by_role("button", name="Tanning: Remove one worker", exact=True).first.click()
+    assert "10 / 10 workers" in limit.inner_text()
+    assert "pl-flag" not in (limit.get_attribute("class") or "")
+    assert not report_warning.count()
 
     fields.first.fill("1000")
+    assert "1,005 / 10 workers" in limit.inner_text()
+    assert report_warning.is_visible()
     assert page.locator("#plDraftChecks").get_by_text("Tanning 1 allows 10 workers", exact=False).is_visible()
     max_buttons.first.click()
     assert fields.first.input_value() == "5" and fields.last.input_value() == "5"
+    assert not report_warning.count()
     assert not page.locator("#plDraftChecks").get_by_text("Tanning 1 allows 10 workers", exact=False).count()
 
 

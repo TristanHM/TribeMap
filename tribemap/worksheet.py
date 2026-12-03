@@ -66,6 +66,8 @@ def validate(orders):
                 or row.get("external") not in (None, "send", "receive")
                 or any(not isinstance(row.get(key, ""), str) for key in ("to", "good", "notes"))):
             raise ValueError("Invalid transfer row or quantity (maximum 15 digits)")
+    if type(orders.get("skill_omission_confirmed", False)) is not bool:
+        raise ValueError("Invalid skill omission confirmation")
     if len(orders.get("skills", [])) > 3:
         raise ValueError("At most three skill attempts per unit")
     for field in ("skills", "gm", "comments", "research"):
@@ -123,8 +125,9 @@ def _activity_details(fields, catalogue):
 
 
 def blocks(saved, routes, catalogue, goods_codes, skills):
-    """The editable worksheet ranges and any incomplete orders."""
+    """The editable worksheet ranges, incomplete orders and generated cap row indices."""
     activities, transfers, attempts, gm, comments, research, creations, issues = [], [], [], [], [], [], [], []
+    cap_rows = []
     scout_counts = {}
     for r in routes:
         if r["kind"] == "scout":
@@ -156,6 +159,7 @@ def blocks(saved, routes, catalogue, goods_codes, skills):
             sender, recipient = (r["to"], unit) if r.get("external") == "receive" else (unit, r["to"])
             transfers.append([sender, recipient, goods_codes.get(good, good), r["qty"], r["phase"], r.get("notes", "") or None])
         if orders.get("cap") is not None:
+            cap_rows.append(len(transfers))
             transfers.append([unit, unit, "PROVS", orders["cap"], "BM", None])
         for i, topic in enumerate(orders.get("skills", []), 1):
             if topic.strip():
@@ -176,7 +180,7 @@ def blocks(saved, routes, catalogue, goods_codes, skills):
     ]
     # Paste only through the last populated column; formula columns are excluded.
     return [(name, headers[:max(len(r) for r in data)], data, col)
-            for name, headers, data, col in result if data], issues
+            for name, headers, data, col in result if data], issues, cap_rows
 
 
 def record_export(conn, turn, variant, snapshot):

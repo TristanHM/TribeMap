@@ -465,7 +465,7 @@ def export_rows(conn, turn, variant=MAIN):
               for r in rows if r["kind"] == "scout"]
 
     saved = worksheet.drafts(conn, turn, variant)
-    extra, issues = worksheet.blocks(saved, rows, activity_list(), transfer_goods_codes(), skill_list())
+    extra, issues, cap_rows = worksheet.blocks(saved, rows, activity_list(), transfer_goods_codes(), skill_list())
     held = held_scouts(conn, turn, variant)
     issues.extend({"unit": r["unit"], "section": "Scouts", "row": r["party"],
                    "message": "Review this scout order after the movement change."} for r in held)
@@ -475,7 +475,8 @@ def export_rows(conn, turn, variant=MAIN):
         ("Scout_Movement", ["UnitName", "TRIBE", "No_of_Scouts", "No_of_Horses", "Mission"]
          + [f"Movement{i}" for i in range(1, MAX_ORDERS["scout"] + 1)], scouts, 2),
     ]
-    return [block for block in route_blocks if block[2]] + extra, issues, snapshot(rows, saved, turn, variant, held)
+    blocks = [block for block in route_blocks if block[2]] + extra
+    return blocks, issues, snapshot(rows, saved, turn, variant, held), cap_rows
 
 
 def snapshot(rows, saved, turn, variant, held=()):
@@ -485,15 +486,38 @@ def snapshot(rows, saved, turn, variant, held=()):
             "held_scouts": list(held)} if saved or held else routes_data
 
 
+def _skill_omissions(conn, data):
+    """Advisories for known tribes with worksheet orders and no skill attempts."""
+    if not isinstance(data, dict):
+        return []
+    kinds = {row["id"]: row["kind"] for row in conn.execute("SELECT id, kind FROM unit")}
+    notices = []
+    for unit, orders in sorted(data["worksheet"].items()):
+        created_tribe = bool(orders.get("creation")) and len(unit) == 4
+        if kinds.get(unit, "Tribe" if created_tribe else None) != "Tribe":
+            continue
+        active = (created_tribe or orders.get("cap") is not None
+                  or any(row[1] > 0 for row in orders.get("rows", []))
+                  or any(row["qty"] > 0 and row.get("to") and row.get("good", "").strip()
+                         for row in orders.get("transfers", []))
+                  or any(line.strip() for field in ("gm", "research") for line in orders.get(field, [])))
+        if active and not any(topic.strip() for topic in orders.get("skills", [])):
+            notices.append({"unit": unit, "confirmed": orders.get("skill_omission_confirmed", False)})
+    return notices
+
+
 def review(conn, turn, variant=MAIN):
     turn, variant = check_turn(turn), check_variant(variant)
-    blocks, issues, data = export_rows(conn, turn, variant)
+    blocks, issues, data, cap_rows = export_rows(conn, turn, variant)
     last = worksheet.last_export(conn, turn, variant)
     current = json.loads(last["snapshot"]) if last else None
     sheets = [{"name": title, "paste_at": "B3" if title == "Auto-GM" else "B2" if col == 2 else "A2",
                "headers": headers[col - 1:], "rows": [row[col - 1:] for row in values]}
               for title, headers, values, col in blocks]
-    return {"sheets": sheets, "issues": issues, "exported_at": last["exported_at"] if last else None,
+    if cap_rows:
+        next(sheet for sheet in sheets if sheet["name"] == "Transfers")["provision_cap_rows"] = cap_rows
+    return {"sheets": sheets, "issues": issues, "skill_omissions": _skill_omissions(conn, data),
+            "exported_at": last["exported_at"] if last else None,
             "changed": bool(last and current["plan"] != data), "digest": worksheet.fingerprint(data)}
 
 
@@ -504,7 +528,7 @@ def export(conn, cfg, turn, outdir=None, variant=MAIN):
     from openpyxl.utils import get_column_letter
 
     turn, variant = check_turn(turn), check_variant(variant)
-    export_blocks, issues, data = export_rows(conn, turn, variant)
+    export_blocks, issues, data, _ = export_rows(conn, turn, variant)
     held = sum(issue["section"] == "Scouts" for issue in issues)
     if not data or not isinstance(data, dict) or not data["worksheet"]:
         issues = [issue for issue in issues if issue["section"] != "Scouts"]

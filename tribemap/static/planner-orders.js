@@ -40,7 +40,8 @@ const PlannerOrders = (() => {
     if (typeof result.gm === "string") result.gm = result.gm ? [result.gm] : [];
     result.gm ??= [];
     result.rows ??= [];
-    result.skills ??= u.kind === "Tribe" ? ["", "", ""] : [];
+    result.skills ??= [];
+    if (u.kind === "Tribe") result.skills = Array.from({ length: 3 }, (_, i) => result.skills[i] ?? "");
     result.transfers ??= [];
     result.comments ??= [];
     result.research ??= [];
@@ -230,19 +231,36 @@ const PlannerOrders = (() => {
         if (skill) skill.assigned += row[1];
       }
     }
-    return orders.rows.map(limitFor);
+    return { byRow: orders.rows.map(limitFor), bySkill: limited };
   }
 
   function workerTargets(current, free, skill) {
     const skillRoom = skill ? skill.level * 10 - (skill.assigned - current) : Infinity;
-    const max = Math.max(0, Math.min(current + free, skillRoom, 999999999999999));
+    const available = Math.min(current + free, 999999999999999);
+    const max = Math.max(0, Math.min(available, skillRoom));
     const room = Math.max(0, max - current);
-    return { minus: Math.max(0, current - 1), plus: current + Math.min(1, room),
+    return { minus: Math.max(0, current - 1), plus: current + Number(available > current),
       half: current + Math.floor(room / 2), max };
   }
 
   const workerLimitText = (skill) => skill
     ? `${skill.name} ${skill.level}: ${fmt(skill.assigned)} / ${fmt(skill.level * 10)} workers across the tribe` : "";
+
+  const overSkillCap = (skill) => Boolean(skill && skill.assigned > skill.level * 10);
+
+  function skillWorkerChecks(u, plan, orders) {
+    const limits = skillWorkerLimits(u, plan, orders);
+    const skills = u.kind === "Tribe" ? [...limits.bySkill.values()] : [...new Set(limits.byRow)];
+    return skills.filter(overSkillCap).map((skill) => ({
+      level: "warn",
+      text: `${skill.name} ${skill.level} allows ${fmt(skill.level * 10)} workers across this tribe. Assigned ${fmt(skill.assigned)}.`,
+      source: "Planner draft",
+    }));
+  }
+
+  function reportChecks(u, plan) {
+    return checkList([...skillWorkerChecks(u, plan, draft(u, plan)), ...u.checks]);
+  }
 
   function movementCapacity(u, weight) {
     const { mounted, walking } = u.carry;
@@ -357,7 +375,7 @@ const PlannerOrders = (() => {
     const options = activityCatalog(plan);
     const suggestions = [...locationSuggestions(u, plan)];
     const optionNames = [...new Set([...suggestions.map(([name]) => name), ...options.keys()])];
-    const limits = skillWorkerLimits(u, plan, orders);
+    const { byRow: limits } = skillWorkerLimits(u, plan, orders);
     const rows = orders.rows.map((row, i) => {
       const [activity, workers, , extra = {}] = row;
       const isQuantity = (extra.activity || options.get(activity)?.activity || "").toUpperCase() === "KILLING";
@@ -373,7 +391,7 @@ const PlannerOrders = (() => {
         ${workerAction("minus", "−", "Remove one worker")}${input}${workerAction("plus", "+", "Add one worker")}</div>
         <div class="pl-worker-bulk">${workerAction("half", "½", "Add half the remaining workers")}
           ${workerAction("max", "Max", "Fill up to the worker and skill limits")}</div>
-        <small class="muted" data-pl-worker-limit="${i}">${esc(workerLimitText(limits[i]))}</small>`}</td>
+        <small class="${overSkillCap(limits[i]) ? "pl-flag" : "muted"}" data-pl-worker-limit="${i}">${esc(workerLimitText(limits[i]))}</small>`}</td>
       <td>${activityEstimate(row, i, u, plan)}</td>
       <td><button type="button" data-pl-remove="${i}" aria-label="Remove ${esc(activity)}">×</button></td>
     </tr>`;
@@ -452,8 +470,33 @@ const PlannerOrders = (() => {
     }).join("");
   }
 
-  function gmRows(orders) {
-    return Object.entries({ gm: "GM action", comments: "Comment", research: "Research attempt" }).map(([field, label]) =>
+  function gmActionCount(lines) {
+    const actions = typeof lines === "string" ? [lines] : (lines || []);
+    return actions.filter((text) => text.trim()).length;
+  }
+
+  function gmSummary(u, plan, orders) {
+    const units = new Map(plan.units.map((unit) => [unit.unit, unit]));
+    const ids = new Set([...units.keys(), ...Object.keys(plan.worksheet || {})]);
+    ids.delete(u.unit);
+    const links = [];
+    for (const id of ids) {
+      const owner = units.get(id);
+      const count = gmActionCount(owner ? draft(owner, plan).gm : plan.worksheet[id].orders.gm);
+      if (!count) continue;
+      const target = owner
+        ? `data-pl-section="GM Actions" data-pl-fix-unit="${esc(id)}"`
+        : 'data-pl-section="Review" data-pl-open-sheet="GM Actions"';
+      links.push(`<li><button type="button" class="pl-inline" ${target}>${esc(id)} · ${fmt(count)} GM ${count === 1 ? "action" : "actions"}</button></li>`);
+    }
+    const empty = gmActionCount(orders.gm) ? "" : `<p class="muted">${links.length
+      ? "No GM actions entered for this unit." : "No GM actions entered in this plan."}</p>`;
+    return empty + (links.length ? `<p>GM actions on other units</p><ul>${links.join("")}</ul>` : "");
+  }
+
+  function gmRows(u, plan, orders) {
+    const summary = `<div id="plGmSummary" aria-live="polite">${gmSummary(u, plan, orders)}</div>`;
+    return summary + Object.entries({ gm: "GM action", comments: "Comment", research: "Research attempt" }).map(([field, label]) =>
       `<div class="pl-phase">${orders[field].map((text, i) => `<div class="pl-gm-row">
         <label class="pl-field">${label} ${i + 1}<textarea data-pl-text="${field}" data-pl-line="${i}" rows="3">${esc(text)}</textarea></label>
         <button type="button" data-pl-gm-remove="${i}" data-pl-text="${field}" aria-label="Remove ${label} ${i + 1}">×</button>
@@ -465,11 +508,7 @@ const PlannerOrders = (() => {
     const checks = [];
     const add = (section, text) => checks.push({ section, text });
     if (!u.new && t.free < 0) add("Activities", `${fmt(-t.free)} workers over budget.`);
-    for (const skill of new Set(skillWorkerLimits(u, plan, orders))) {
-      if (skill && skill.assigned > skill.level * 10) {
-        add("Activities", `${skill.name} ${skill.level} allows ${fmt(skill.level * 10)} workers across this tribe. Assigned ${fmt(skill.assigned)}.`);
-      }
-    }
+    for (const warning of skillWorkerChecks(u, plan, orders)) add("Activities", warning.text);
     if ((!u.new || u.creation) && t.shortScouts) add("Activities", `Scouting needs ${fmt(t.shortScouts)} more warriors after BM transfers.`);
     if (t.parties > 8) add("Activities", `${t.parties} scout parties across the tribe and its elements. The limit is 8.`);
     const herdShortfall = u.herders.total - t.herders;
@@ -504,8 +543,33 @@ const PlannerOrders = (() => {
       : '<p class="muted">No issues found in the current draft checks.</p>';
   }
 
+  function reviewSheet(sheet) {
+    const capRows = new Set(sheet.provision_cap_rows || []);
+    const rows = sheet.rows.map((row, index) => `<tr>${row.map((cell, column) => {
+      const label = column === 2 && capRows.has(index)
+        ? `<small>Keep at most ${fmt(row[3])} provisions before movement</small>` : "";
+      return `<td>${esc(cell)}${label}</td>`;
+    }).join("")}</tr>`).join("");
+    return `<details class="pl-export-sheet" data-pl-review-sheet="${esc(sheet.name)}"><summary>${esc(sheet.name)} · ${sheet.rows.length} rows · paste at ${esc(sheet.paste_at)}</summary>
+      <div class="pl-order-table"><table><thead><tr>${sheet.headers.map((header) => `<th>${esc(header)}</th>`).join("")}</tr></thead>
+        <tbody>${rows}</tbody></table></div></details>`;
+  }
+
+  function skillOmission(notice) {
+    if (!notice) return "";
+    const unit = esc(notice.unit);
+    if (notice.confirmed) {
+      return `<p class="muted">Skill attempts intentionally omitted.
+        <button type="button" class="pl-inline" data-pl-action="restore-skill-reminder" data-pl-unit="${unit}">Restore reminder</button></p>`;
+    }
+    return `<p class="pl-flag">No skill attempts entered for this tribe.
+      <button type="button" class="pl-inline" data-pl-fix-unit="${unit}" data-pl-section="Skills">Open Skills</button>
+      <button type="button" class="pl-inline" data-pl-action="confirm-skill-omission" data-pl-unit="${unit}">Omit this turn</button></p>`;
+  }
+
   function review(plan) {
     const data = reviews.get(plan);
+    const skillOmissions = new Map((data?.skill_omissions || []).map((notice) => [notice.unit, notice]));
     const exportPanel = data ? `
       <div class="pl-export">
         <button type="button" data-pl-action="export" ${data.issues.length || !data.sheets.length ? "disabled" : ""}>Download paste-in workbook</button>
@@ -514,9 +578,7 @@ const PlannerOrders = (() => {
         <p class="muted">${data.exported_at ? (data.changed ? "Draft differs from last export." : "Draft matches last export.") : "Paste the listed ranges into the official orders workbook."}</p>
         ${data.issues.map((issue) => `<p class="pl-flag"><button type="button" class="pl-inline" data-pl-fix-unit="${esc(issue.unit)}"
           data-pl-section="${esc(issue.section)}" data-pl-fix-row="${issue.row}">${esc(issue.unit)} · ${esc(issue.section)} · row ${issue.row}</button> ${esc(issue.message)}</p>`).join("")}
-        ${data.sheets.map((sheet) => `<details class="pl-export-sheet"><summary>${esc(sheet.name)} · ${sheet.rows.length} rows · paste at ${esc(sheet.paste_at)}</summary>
-          <div class="pl-order-table"><table><thead><tr>${sheet.headers.map((header) => `<th>${esc(header)}</th>`).join("")}</tr></thead>
-            <tbody>${sheet.rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`).join("")}
+        ${data.sheets.map(reviewSheet).join("")}
       </div>` : '<p class="muted" id="plReviewMessage">Loading export rows…</p>';
     return exportPanel + heldScouts(plan) + plan.units.map((u) => {
       const orders = draft(u, plan);
@@ -525,6 +587,7 @@ const PlannerOrders = (() => {
         <h4>${esc(u.unit)} ${esc(u.name)}</h4>
         <p>${fmt(t.assigned)} workers assigned · ${u.plan.scouts.length} scout parties
           ${u.plan.move ? ` · ${esc(u.plan.move.orders)} → ${esc(u.plan.move.end || "?")}` : ""}</p>
+        ${skillOmission(skillOmissions.get(u.unit))}
         ${draftChecks(u, plan, orders, t).map(({ text }) => `<p class="pl-flag">${esc(text)}</p>`).join("")}
         <details><summary>Order details</summary><ul>
           ${orders.rows.map(([activity, workers]) => `<li>${esc(activity)} · ${fmt(workers)} workers</li>`).join("")}
@@ -576,12 +639,21 @@ const PlannerOrders = (() => {
     }
   }
 
-  async function loadReview(plan) {
+  async function loadReview(plan, openSheet) {
     try {
       await flush(plan);
       const result = await api(endpoint(plan, "review"));
       reviews.set(plan, result);
-      if (state.planner === plan && view === "Review") renderPlanner();
+      if (state.planner === plan && view === "Review") {
+        renderPlanner();
+        if (openSheet) {
+          const sheet = document.querySelector(`[data-pl-review-sheet="${CSS.escape(openSheet)}"]`);
+          if (sheet) {
+            sheet.open = true;
+            sheet.querySelector("summary")?.focus();
+          }
+        }
+      }
     } catch (err) {
       const message = document.getElementById("plReviewMessage");
       if (state.planner === plan && message) message.textContent = err.message;
@@ -640,7 +712,7 @@ const PlannerOrders = (() => {
       Activities: () => activityRows(u, plan, orders),
       Transfers: () => PlannerTransfers.editor(u, plan, orders, transferAnalysis(plan).get(u.unit)),
       Skills: () => skillRows(u, plan, orders),
-      "GM Actions": () => gmRows(orders),
+      "GM Actions": () => gmRows(u, plan, orders),
       Review: () => review(plan),
     };
     return `<div class="pl-order-heading"><h3>Draft orders</h3><small class="muted" id="plSaveStatus" role="status">Draft saved with plan</small></div>
@@ -652,6 +724,7 @@ const PlannerOrders = (() => {
   function refreshBudget(u, plan) {
     document.getElementById("plBudget").innerHTML = budget(u, plan);
     document.getElementById("plDraftChecks").innerHTML = checks(u, plan);
+    document.getElementById("plReportChecks").innerHTML = reportChecks(u, plan);
     const cell = document.querySelector(`[data-pl-worker-balance="${CSS.escape(u.unit)}"]`);
     cell.textContent = balance(u, plan);
     for (const unit of plan.units) {
@@ -663,7 +736,7 @@ const PlannerOrders = (() => {
     if (remainder) {
       const total = totals(u, plan, orders);
       remainder.innerHTML = workerRemainder(u, total);
-      const limits = skillWorkerLimits(u, plan, orders);
+      const { byRow: limits } = skillWorkerLimits(u, plan, orders);
       const targets = orders.rows.map((row, i) => workerTargets(row[1], total.free, limits[i]));
       for (const button of document.querySelectorAll("[data-pl-worker-row]")) {
         const index = button.dataset.plWorkerRow;
@@ -671,7 +744,10 @@ const PlannerOrders = (() => {
         button.disabled = targets[index][action] === orders.rows[index][1];
       }
       for (const note of document.querySelectorAll("[data-pl-worker-limit]")) {
-        note.textContent = workerLimitText(limits[note.dataset.plWorkerLimit]);
+        const skill = limits[note.dataset.plWorkerLimit];
+        note.textContent = workerLimitText(skill);
+        note.classList.toggle("pl-flag", overSkillCap(skill));
+        note.classList.toggle("muted", !overSkillCap(skill));
       }
     }
     for (const detail of document.querySelectorAll("[data-pl-output-row]")) {
@@ -735,6 +811,17 @@ const PlannerOrders = (() => {
     if (!u) return false;
     if (plAction === "export") { exportDraft(button, plan, document.getElementById("plExportStatus")); return true; }
     if (plAction === "review-refresh") { loadReview(plan); return true; }
+    if (plAction === "confirm-skill-omission" || plAction === "restore-skill-reminder") {
+      const tribe = plan.units.find((candidate) => candidate.unit === button.dataset.plUnit);
+      if (!tribe) return true;
+      const orders = draft(tribe, plan);
+      if (plAction === "confirm-skill-omission") orders.skill_omission_confirmed = true;
+      else delete orders.skill_omission_confirmed;
+      saveDraft(tribe, plan, orders);
+      renderPlanner();
+      loadReview(plan);
+      return true;
+    }
     if (plAction === "scout-restore" || plAction === "scout-discard") {
       resolveScout(button, plan, plAction === "scout-restore");
       return true;
@@ -752,6 +839,10 @@ const PlannerOrders = (() => {
         const details = field?.closest("tr")?.querySelector("details");
         if (details) details.open = true;
         field?.focus();
+      } else if (plSection === "Skills") {
+        document.querySelector("[data-pl-skill]")?.focus();
+      } else if (plSection === "GM Actions") {
+        [...document.querySelectorAll('textarea[data-pl-text="gm"]')].find((field) => field.value.trim())?.focus();
       } else {
         document.querySelector(`[data-transfer-row="${Number(plFixRow) - 1}"] [data-transfer-field="to"]`)?.focus();
       }
@@ -761,7 +852,7 @@ const PlannerOrders = (() => {
     if (plAction?.startsWith("worker-")) {
       const index = button.dataset.plWorkerRow;
       const row = orders.rows[index];
-      const limit = skillWorkerLimits(u, plan, orders)[index];
+      const limit = skillWorkerLimits(u, plan, orders).byRow[index];
       const targets = workerTargets(row[1], totals(u, plan, orders).free, limit);
       row[1] = targets[plAction.slice("worker-".length)];
       document.querySelector(`[data-pl-workers="${index}"]`).value = row[1];
@@ -825,7 +916,7 @@ const PlannerOrders = (() => {
       const to = row.querySelector('[data-transfer-field="to"]');
       (to.tagName === "SELECT" && to.options.length === 1 ? row.querySelector('[data-transfer-field="good"]') : to).focus();
     }
-    if (plSection === "Review") loadReview(plan);
+    if (plSection === "Review") loadReview(plan, button.dataset.plOpenSheet);
     return true;
   }
 
@@ -884,9 +975,16 @@ const PlannerOrders = (() => {
       if (plActivityField) fields[plActivityField] = target.value;
       else if (plPairCode !== undefined) fields[plList][plPairCode][0] = target.value;
       else if (plPairQty !== undefined) fields[plList][plPairQty][1] = target.valueAsNumber || 0;
-    } else if (plLine !== undefined) orders[plText][Number(plLine)] = target.value;
-    else if (plSkill !== undefined) orders.skills[Number(plSkill)] = target.value;
-    else if (target.id === "plProvisionCap") orders.cap = target.value === "" ? null : target.valueAsNumber;
+    } else if (plLine !== undefined) {
+      const wasEmpty = plText === "gm" && !gmActionCount(orders.gm);
+      orders[plText][Number(plLine)] = target.value;
+      if (plText === "gm" && wasEmpty !== !gmActionCount(orders.gm)) {
+        document.getElementById("plGmSummary").innerHTML = gmSummary(u, plan, orders);
+      }
+    } else if (plSkill !== undefined) {
+      orders.skills[Number(plSkill)] = target.value;
+      if (target.value) delete orders.skill_omission_confirmed;
+    } else if (target.id === "plProvisionCap") orders.cap = target.value === "" ? null : target.valueAsNumber;
     else if (plWorkers !== undefined) orders.rows[Number(plWorkers)][1] = target.valueAsNumber || 0;
     else return;
     saveDraft(u, plan, orders);
@@ -894,5 +992,5 @@ const PlannerOrders = (() => {
     if (plSkill !== undefined) refreshEditor(u, plan).querySelector(`[data-pl-skill="${plSkill}"]`).focus();
   }
 
-  return { balance, budget, checks, checkCount, movementCapacity, editor, click, input, submit, flush, loaded, status, exportDraft };
+  return { balance, budget, checks, reportChecks, checkCount, movementCapacity, editor, click, input, submit, flush, loaded, status, exportDraft };
 })();
