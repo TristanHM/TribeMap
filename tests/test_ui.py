@@ -499,6 +499,55 @@ def test_planner_calendar_explains_events(page):
     assert page.locator("#planner .evinfo").count() == 0
 
 
+def test_review_checks_scout_mounts_after_valid_bm_and_am_transfers(page, cfg):
+    conn = db.connect(cfg.db_path)
+    try:
+        conn.execute("UPDATE unit_turn SET inventory_json = json_set(inventory_json, '$.Animals.Horse', 4)")
+        conn.commit()
+    finally:
+        conn.close()
+    page.evaluate("""async () => {
+      const planner = "/api/planner/906-06";
+      await api(planner + "/create-unit", {json: {unit: "1999", from: "0999"}});
+      const route = (draft) => api("/api/plan/906-06/route", {json: {draft: {unit: "1999", orders: ["N"], ...draft}}});
+      await route({kind: "move"});
+      for (const horses of [2, 2, 0]) await route({kind: "scout", scouts: 2, horses});
+    }""")
+    page.click("#tabPlanner")
+    page.evaluate("loadPlanner()")
+    nav = page.locator(".pl-order-nav")
+    nav.get_by_role("button", name="Review", exact=True).click()
+    warning = page.locator(".pl-review-unit").filter(has_text="1999").get_by_text("Scouting requests 4 horses.")
+    playwright.expect(warning).to_contain_text("0 available after transfers")
+    reminder = page.get_by_text("Optional for dropdowns and TNValidator.", exact=False)
+    playwright.expect(reminder).to_contain_text("Valid Units")
+    playwright.expect(reminder).to_contain_text("1999")
+    page.get_by_role("button", name="Review transfers", exact=True).click()
+    assert nav.get_by_role("button", name="Transfers", exact=True).get_attribute("aria-current") == "true"
+    assert page.locator("tr.unit.on").get_attribute("data-plunit") == "1999"
+    nav.get_by_role("button", name="Review", exact=True).click()
+
+    def transfers(bm, am):
+        page.evaluate("""async ([bm, am]) => {
+          const planner = "/api/planner/906-06";
+          const data = await api(planner);
+          const previous = data.worksheet["0999"];
+          const transfers = [["BM", bm], ["AM", am]].map(([phase, qty]) => ({
+            to: "1999", good: "Horse", phase, qty
+          }));
+          await api(planner + "/worksheet/0999", {method: "PUT", json: {
+            revision: previous?.revision || 0, orders: {...previous?.orders, transfers}
+          }});
+          await loadPlanner();
+        }""", [bm, am])
+
+    transfers(2, 3)
+    playwright.expect(warning).to_contain_text("2 available after transfers")
+    transfers(2, 2)
+    page.get_by_role("button", name="Download paste-in workbook", exact=True).wait_for()
+    playwright.expect(warning).to_have_count(0)
+
+
 def test_sidebar_exports_orders_from_the_planner(page):
     from io import BytesIO
     from openpyxl import load_workbook

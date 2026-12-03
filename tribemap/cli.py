@@ -516,7 +516,7 @@ def main(argv=None):
     s = add("route", cmd_route, "simulate one route over the known map")
     s.add_argument("--from", required=True, help="hex label or unit id")
     s.add_argument("--orders", required=True, help="e.g. N,NE,NE,NW or 'NL' or 'NW,FRR'")
-    s.add_argument("--mover", default="scout", choices=["scout", "mounted", "foot", "wagons"])
+    s.add_argument("--mover", default="scout", choices=["scout", "foot_scout", "mounted", "foot", "wagons"])
     s.add_argument("--mp", type=int, help="override the movement points")
     s.add_argument("--as-of", dest="as_of")
 

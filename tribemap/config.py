@@ -27,7 +27,7 @@ class Config:
     keep_backups: int
     grid_rows: str        # [grid] rows = "A-M": the world's map-sheet rows (first-last letter)
     grid_cols: str        # [grid] cols = "A-M": its map-sheet columns
-    mover_mp: dict        # [movement] scout / mounted / foot
+    mover_mp: dict        # [movement] scout / foot_scout / mounted / foot
     assumed_cost: int     # [movement] assumed_cost: MP for terrain with no known cost
 
     @property

@@ -525,7 +525,7 @@ def create_app(cfg, project_open=None):
                 if replace and tuple(replace) != (row["unit"], row["kind"], row["party"]):
                     plans.remove(c, turn, replace[0], replace[1], replace[2], variant=variant)
                 party = plans.add(c, turn, row["unit"], row["kind"], row["orders"], party=row["party"],
-                                  scouts=row["scouts"] or 2, horses=row["horses"] or 2,
+                                  scouts=row["scouts"], horses=row["horses"],
                                   mission=row["mission"] or "PATROL", start=row["start_hex"],
                                   mover=row["mover"], note=row["note"], variant=variant)
                 after_write(c)

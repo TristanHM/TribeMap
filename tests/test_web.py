@@ -72,11 +72,14 @@ def test_worksheet_save_copy_and_review_snapshot(client):
     assert sheets["Transfers"]["rows"][0][:5] == ["0999", "0999", "PROVS", 157000, "BM"]
     assert sheets["Transfers"]["provision_cap_rows"] == [0]
     assert review["skill_omissions"] == []
+    assert review["new_valid_units"] == []
     assert sheets["Tribes_Activities"]["rows"][0][-2:] == ["TRAP", 10]
     result = client.post(path + "/export?variant=B", json={"digest": review["digest"]})
     assert result.status_code == 200
     workbook = load_workbook(BytesIO(result.content), read_only=True)
     try:
+        assert not any("Valid Units" in str(value) for (value,) in
+                       workbook["READ ME"].iter_rows(min_col=1, max_col=1, values_only=True))
         assert workbook["Transfers"]["D2"].value == 157000
         assert workbook["GM Actions"]["B2"].value == "=Literal text"
         assert workbook["GM Actions"]["B2"].data_type == "s"
@@ -146,6 +149,37 @@ def test_planned_element_can_receive_stock_and_scout(client):
     auto = next(sheet for sheet in review["sheets"] if sheet["name"] == "Auto-GM")
     assert auto["paste_at"] == "B3"
     assert auto["rows"] == [["0999", "Create Unit", "BM", "0999e1", "Current"]]
+    assert review["new_valid_units"] == []
+
+
+def test_valid_units_reminder_only_lists_new_ids_referenced_by_paste_in_orders(client):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    path = "/api/planner/906-06"
+    for unit in ("0999e1", "1999", "2999"):
+        assert client.post(path + "/create-unit", json={"unit": unit, "from": "0999"}).status_code == 200
+    transfers = [{"to": unit, "good": "WARRIORS", "qty": 4, "phase": "BM"} for unit in ("0999e1", "1999")]
+    assert client.put(path + "/worksheet/0999", json={"revision": 0, "orders": {"transfers": transfers}}).status_code == 200
+    assert client.post("/api/plan/906-06/route", json={"draft": {
+        "unit": "1999", "kind": "move", "orders": ["N"]
+    }}).status_code == 200
+    review = client.get(path + "/review").json()
+    assert review["new_valid_units"] == ["0999e1", "1999"]
+    assert not review["issues"] and all(sheet["name"] != "Valid Units" for sheet in review["sheets"])
+
+    export = client.post(path + "/export", json={"digest": review["digest"]})
+    assert export.status_code == 200, export.text
+    workbook = load_workbook(BytesIO(export.content), read_only=True)
+    try:
+        notes = [value for (value,) in workbook["READ ME"].iter_rows(min_col=1, max_col=1, values_only=True) if value]
+        assert "Optional for the orders dropdowns and TNValidator." in notes
+        assert "New unit IDs 0999e1, 1999" in notes
+        assert "Valid Units" not in workbook.sheetnames
+        assert workbook["Transfers"]["B2"].value == "0999e1"
+        assert workbook["Auto-GM"]["F3"].value == "Current"
+    finally:
+        workbook.close()
 
 
 def test_meta(client):
@@ -257,6 +291,52 @@ def test_wagon_movement_in_saved_routes_and_preview(client, cfg):
     payload = preview(client, draft={**draft, "mover": "wagons"}).json()
     north = next(n for n in payload["draft"]["next"] if n["dir"] == "N")
     assert (north["result"], north["cost"], north["mp_left"]) == ("ok", 7, 11)
+
+
+def test_foot_scout_keeps_zero_horses_through_preview_copy_load_and_export(client, cfg, tmp_path):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    draft = {"unit": "0999", "kind": "scout", "orders": ["N"] * 5,
+             "start": "QB 1516", "scouts": 2, "horses": 0}
+    payload = preview(client, draft=draft).json()
+    route = next(r for r in payload["routes"] if r["draft"])
+    assert (route["horses"], route["mp"], route["end"]) == (0, 8, "QB 1514")
+    assert route["sim"]["steps"][-1]["result"] == "mp_block"
+    partial = preview(client, draft={**draft, "orders": ["N", "N"]}).json()
+    assert next(step for step in partial["draft"]["next"] if step["dir"] == "N")["result"] == "mp_block"
+    mounted = preview(client, draft={**draft, "horses": 2}).json()
+    assert next(r for r in mounted["routes"] if r["draft"])["mp"] == 15
+
+    path = "/api/plan/906-06"
+    saved = client.post(path + "/route", json={"draft": draft})
+    assert saved.status_code == 200, saved.text
+    party = saved.json()["party"]
+    assert client.post(path + "/copy", json={"from": "main", "to": "B"}).status_code == 200
+    for variant in ("main", "B"):
+        routes = client.get(path, params={"variant": variant}).json()["routes"]
+        saved_route = next(r for r in routes if r["kind"] == "scout" and r["party"] == party)
+        assert (saved_route["horses"], saved_route["mp"]) == (0, 8)
+
+    clipboard = "/api/planner/906-06"
+    review = client.get(clipboard + "/review?variant=B").json()
+    result = client.post(clipboard + "/export?variant=B", json={"digest": review["digest"]})
+    assert result.status_code == 200, result.text
+    workbook = load_workbook(BytesIO(result.content), read_only=True)
+    try:
+        scout_rows = list(workbook["Scout_Movement"].values)
+        assert any(row[1:4] == ("0999", 2, 0) for row in scout_rows[1:])
+    finally:
+        workbook.close()
+
+    conn = db.connect(cfg.db_path)
+    try:
+        _, snapshot, _ = plans.export(conn, cfg, "906-06", outdir=tmp_path, variant="B")
+        plans.load(conn, snapshot)
+        restored = next(r for r in plans.routes(conn, "906-06", "B") if r["kind"] == "scout" and r["party"] == party)
+        assert restored["horses"] == 0
+    finally:
+        conn.close()
 
 
 def test_preview_errors(client):

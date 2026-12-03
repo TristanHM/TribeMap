@@ -1762,7 +1762,10 @@ function fillEditForm() {
   $("eUsual").checked = usual === "mounted";
   const movers = d.kind === "move" ? [["", `${usual} (unit's usual)`], ["wagons", "with wagons"],
        ["mounted", "mounted (no wagons)"], ["foot", "foot (no wagons)"]]
-    : [["", "scout (default)"], ["scout", "scout"], ["mounted", "mounted"], ["foot", "foot"]];
+    : [["", "based on horse count"], ["foot", "foot scout"]];
+  if (d.kind === "scout" && ["scout", "mounted"].includes(d.mover)) {
+    movers.push([d.mover, "based on horse count (saved)"]);
+  }
   $("eMover").innerHTML = movers.map(([v, l]) => `<option value="${v}" ${v === (d.mover || "") ? "selected" : ""}>${l}</option>`).join("");
   $("eStart").value = d.start || "";
   $("eScouts").value = d.scouts ?? 2;
@@ -1846,7 +1849,8 @@ function renderEditor() {
   if (E.error) st = `<span class="err">${esc(E.error)}</span>`;
   else if (r && r.sim) {
     const used = r.assumed ? `at least ${r.known_cost}` : `${r.mp_used}`;
-    st = `<b>${esc(r.name)}</b> from ${esc(r.sim.start)} → <b>${esc(r.end)}</b>, ${used} of ${r.mp} MP used (${esc(r.mover)})`;
+    const mode = r.mover === "foot_scout" ? "foot scout" : r.mover === "scout" ? "mounted scout" : r.mover;
+    st = `<b>${esc(r.name)}</b> from ${esc(r.sim.start)} → <b>${esc(r.end)}</b>, ${used} of ${r.mp} MP used (${esc(mode)})`;
     if (r.notable_stop) st += `<br><span class="err">${esc(r.notable_stop)}</span>`;
     if (E.drops) st += `<br><span class="err">Saving will hold ${esc(E.draft.unit)}'s ${E.drops} scout route${E.drops === 1 ? "" : "s"} for review in Planner.</span>`;
     if (r.sim.unused_orders.length) st += `<br><span class="muted">never reached: ${esc(r.sim.unused_orders.join(","))}</span>`;

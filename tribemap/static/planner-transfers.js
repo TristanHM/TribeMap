@@ -30,7 +30,7 @@ const PlannerTransfers = (() => {
     const stock = new Map(plan.units.map((u) => [u.unit, inventory(u)]));
     const result = new Map(plan.units.map((u) => [u.unit, {
       stock: {}, incoming: {}, issues: {}, warnings: [], before: 0, carried: 0, finalProvs: 0, peopleDelta: 0, weightDelta: 0,
-      reservedWarriors: 0, reservedActives: 0, movingWarriors: 0, finalStock: null,
+      reservedWarriors: 0, reservedActives: 0, movingWarriors: 0, scoutHorses: 0, finalStock: null,
     }]));
     const nextTurnGoods = new Map();
     for (const u of plan.units) {
@@ -73,8 +73,9 @@ const PlannerTransfers = (() => {
       for (const u of plan.units) {
         const held = stock.get(u.unit);
         const summary = result.get(u.unit);
-        for (const [i, order] of orders.get(u.unit).transfers.entries()) {
-          if (order.phase !== phase) continue;
+        for (const [i, saved] of orders.get(u.unit).transfers.entries()) {
+          if (saved.phase !== phase) continue;
+          const order = { ...saved, good: saved.good?.trim().toUpperCase() };
           const target = units.get(order.to);
           const option = u.transfer_neighbours?.[phase]?.[order.to];
           const item = held.get(order.good);
@@ -142,6 +143,7 @@ const PlannerTransfers = (() => {
             else summary.weightDelta += delta * weight;
           }
         } else {
+          summary.scoutHorses = held.get("HORSE")?.qty || 0;
           for (const [good, output] of nextTurnGoods.get(u.unit)) change(held, good, output, output.qty);
           summary.finalProvs = held.get(provisions).qty;
           summary.peopleDelta = sumPeople(held) - sumPeople(inventory(u));

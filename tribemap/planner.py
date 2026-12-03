@@ -1,7 +1,8 @@
 """Movement and scouting simulator: where a route will get to with the map as we know it.
 
 Rules used (rules.md; costs from terrain.csv, editable):
-- Movement points: mounted scouts 15, mounted tribes 27, tribes on foot 18 (config.toml [movement] can override).
+- Movement points: mounted scouts 15, foot scouts 8, mounted tribes 27, tribes on foot 18.
+  The [movement] section of config.toml can override these values.
 - Each hex entered costs its terrain's MP. Unknown terrain, or terrain with no cost in terrain.csv,
   uses the assumed cost and the step is flagged as assumed.
 - A party that can't afford the next hex stops, but sees that hex's terrain (the "one extra hex" glimpse).
@@ -17,7 +18,7 @@ from dataclasses import dataclass, field
 
 from . import coords
 
-MOVER_MP = {"scout": 15, "mounted": 27, "foot": 18}
+MOVER_MP = {"scout": 15, "foot_scout": 8, "mounted": 27, "foot": 18}
 ASSUMED_COST = 3                      # unknown terrain: assume prairie, as plan_map.py did
 IMPASSABLE = {"O", "UW", "L", "HSM", "ALPS"}
 WAGON_RESTRICTED = {"SW", "JH", "SH", "LCM", "LVM", "LJM", "LSM", "LAM"}
@@ -181,7 +182,7 @@ def simulate(start, orders, hexes, edges, terrain, mover="scout", mp=None, mover
              assumed_cost=ASSUMED_COST):
     """Walk a route over the known map. hexes/edges come from queries.knowledge()."""
     allowance = "foot" if mover == "wagons" else mover
-    mp = mp if mp is not None else (mover_mp or MOVER_MP)[allowance]
+    mp = mp if mp is not None else (MOVER_MP | (mover_mp or {}))[allowance]
     route = Route(start, list(orders), mover, mp)
     cur, left = start, mp
 
@@ -301,7 +302,7 @@ def best_route(start, hexes, edges, terrain, value, mover="scout", mp=None, move
     moves back inward (sideways along a ring is fine from ring 2 on), so it can't circle the start hex.
     Returns (score, orders).
     """
-    mp = mp if mp is not None else (mover_mp or MOVER_MP)[mover]
+    mp = mp if mp is not None else (MOVER_MP | (mover_mp or {}))[mover]
     shared = avoid if shared is None else shared
     cheapest = min([t.mp for t in terrain.by_code.values() if t.mp] + [assumed_cost])
     best_gain = 1.0   # the most one entered hex can be worth (see plans.SCOUT_VALUE); used for pruning

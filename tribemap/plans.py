@@ -83,6 +83,15 @@ def copy_plan(conn, turn, src, dst):
     return n
 
 
+def scout_party_size(scouts, horses):
+    """Apply the default only when a size was omitted."""
+    scouts = 2 if scouts in (None, "") else int(scouts)
+    horses = 2 if horses in (None, "") else int(horses)
+    if scouts < 1 or horses < 0:
+        raise ValueError("A scout party needs at least one scout and a non-negative horse count")
+    return scouts, horses
+
+
 def add(conn, turn, unit, kind, orders, party=None, scouts=2, horses=2, mission="PATROL", start=None,
         mover=None, note=None, variant=MAIN):
     """Add or replace a route. Scouts without a party number take the next free one (1-8)."""
@@ -94,8 +103,10 @@ def add(conn, turn, unit, kind, orders, party=None, scouts=2, horses=2, mission=
         raise ValueError("no orders given")
     if len(orders) > MAX_ORDERS[kind]:
         raise ValueError(f"{kind} orders are limited to {MAX_ORDERS[kind]} on the orders sheet")
-    if kind == "scout" and mover == "wagons":
-        raise ValueError("wagon movement is only available for unit moves")
+    if kind == "scout":
+        if mover == "wagons":
+            raise ValueError("wagon movement is only available for unit moves")
+        scouts, horses = scout_party_size(scouts, horses)
     if start:
         start = coords.label(coords.parse(start))
     register(conn, turn, variant)
@@ -259,10 +270,9 @@ def draft_row(conn, turn, d, replace=None, variant=MAIN):
         raise ValueError(f"mover must be one of {', '.join(MOVERS)}")
     if kind == "scout" and mover == "wagons":
         raise ValueError("wagon movement is only available for unit moves")
+    scouts, horses = scout_party_size(d.get("scouts"), d.get("horses")) if kind == "scout" else (None, None)
     return {"turn": turn, "variant": check_variant(variant), "unit": unit, "kind": kind, "party": party,
-            "orders": ",".join(orders),
-            "scouts": int(d.get("scouts") or 2) if kind == "scout" else None,
-            "horses": int(d.get("horses") or 2) if kind == "scout" else None,
+            "orders": ",".join(orders), "scouts": scouts, "horses": horses,
             "mission": (d.get("mission") or "PATROL").upper() if kind == "scout" else None,
             "start_hex": start, "mover": mover, "colour": None, "note": d.get("note") or None}
 
@@ -358,8 +368,10 @@ def evaluate(conn, terrain, cfg, turn, as_of=None, draft=None, replace=None, var
         if start is None:
             p.error = f"no known position for {row['unit']}: give it a start hex (--from) or plan its move"
         else:
-            p.route = simulate(start, _orders(row), hexes, edges, terrain,
-                               row["mover"] or "scout", mover_mp=cfg.mover_mp, assumed_cost=cfg.assumed_cost)
+            scouts, horses = scout_party_size(row["scouts"], row["horses"])
+            mover = "foot_scout" if row["mover"] == "foot" or horses < scouts else "scout"
+            p.route = simulate(start, _orders(row), hexes, edges, terrain, mover, mover_mp=cfg.mover_mp,
+                               assumed_cost=cfg.assumed_cost)
         out.append(p)
     if draft:
         for p in out:
@@ -506,6 +518,23 @@ def _skill_omissions(conn, data):
     return notices
 
 
+def _referenced_new_units(blocks, data):
+    """New units named on an order sheet outside their creation order."""
+    if not isinstance(data, dict):
+        return []
+    created = {unit for unit, orders in data["worksheet"].items() if orders.get("creation")}
+    if not created:
+        return []
+    unit_columns = {"TRIBE", "FOLLOW_TRIBE", "From", "To", "Unit"}
+    used = set()
+    for title, headers, rows, _ in blocks:
+        if title == "Auto-GM":
+            continue
+        for row in rows:
+            used.update(value for header, value in zip(headers, row) if header in unit_columns and value in created)
+    return sorted(used)
+
+
 def review(conn, turn, variant=MAIN):
     turn, variant = check_turn(turn), check_variant(variant)
     blocks, issues, data, cap_rows = export_rows(conn, turn, variant)
@@ -517,6 +546,7 @@ def review(conn, turn, variant=MAIN):
     if cap_rows:
         next(sheet for sheet in sheets if sheet["name"] == "Transfers")["provision_cap_rows"] = cap_rows
     return {"sheets": sheets, "issues": issues, "skill_omissions": _skill_omissions(conn, data),
+            "new_valid_units": _referenced_new_units(blocks, data),
             "exported_at": last["exported_at"] if last else None,
             "changed": bool(last and current["plan"] != data), "digest": worksheet.fingerprint(data)}
 
@@ -569,6 +599,12 @@ def export(conn, cfg, turn, outdir=None, variant=MAIN):
              "The listed ranges exclude formula columns.", ""]
     if held:
         notes += [f"{held} held scout order(s) are excluded from the workbook and kept in the plan snapshot.", ""]
+    new_units = _referenced_new_units(export_blocks, data)
+    if new_units:
+        notes += ["Optional for the orders dropdowns and TNValidator.",
+                  "If any IDs below are missing, add them as text at the bottom of column A",
+                  "on the Valid Units sheet of the official orders workbook.",
+                  "New unit IDs " + ", ".join(new_units), ""]
     for r, line in enumerate(notes, 1):
         idx.cell(r, 1, line)
     idx["A1"].font = Font(bold=True, size=14)
@@ -609,8 +645,8 @@ def load(conn, path):
     for turn, variant in {(r["turn"], r.get("variant") or MAIN) for r in rows}:
         remove(conn, turn, variant=variant)
     for r in rows:
-        add(conn, r["turn"], r["unit"], r["kind"], r["orders"], party=r["party"], scouts=r["scouts"] or 2,
-            horses=r["horses"] or 2, mission=r["mission"] or "PATROL", start=r["start_hex"], mover=r["mover"],
+        add(conn, r["turn"], r["unit"], r["kind"], r["orders"], party=r["party"], scouts=r.get("scouts"),
+            horses=r.get("horses"), mission=r["mission"] or "PATROL", start=r["start_hex"], mover=r["mover"],
             note=r["note"], variant=r.get("variant") or MAIN)
     if isinstance(data, dict):
         for unit, orders in data["worksheet"].items():
@@ -975,7 +1011,7 @@ def fix_look_ins(conn, terrain, cfg, turn, as_of=None, variant=MAIN):
         base = _orders(p.row)[:-1]
         best = None
         for d in ("N", "NE", "SE", "S", "SW", "NW"):
-            alt = simulate(r.start, base + [d], hexes, edges, terrain, **sim)
+            alt = simulate(r.start, base + [d], hexes, edges, terrain, mover=r.mover, **sim)
             g = alt.glimpse
             if (g and g not in entered and g not in looked and g not in alt.entered
                     and hex_status(hexes.get(g), None) == "new"):
@@ -983,8 +1019,8 @@ def fix_look_ins(conn, terrain, cfg, turn, as_of=None, variant=MAIN):
                 break
         new = best or base
         if new and new != _orders(p.row):
-            add(conn, turn, p.row["unit"], "scout", new, party=p.row["party"], scouts=p.row["scouts"] or 2,
-                horses=p.row["horses"] or 2, mission=p.row["mission"] or "PATROL", start=p.row["start_hex"],
+            add(conn, turn, p.row["unit"], "scout", new, party=p.row["party"], scouts=p.row["scouts"],
+                horses=p.row["horses"], mission=p.row["mission"] or "PATROL", start=p.row["start_hex"],
                 mover=p.row["mover"], note="auto-planned", variant=variant)
             changed.append({"unit": p.row["unit"], "party": p.row["party"], "old": p.row["orders"],
                             "new": ",".join(new)})

@@ -273,6 +273,7 @@ const PlannerOrders = (() => {
   function totals(u, plan, orders = draft(u, plan)) {
     const start = u.inventory["Finished Goods"]?.Provs || 0;
     const scouts = sum(u.plan.scouts.map((party) => party.scouts || 0));
+    const scoutMounts = sum(u.plan.scouts.map((party) => party.horses ?? 2));
     const ordinary = sum(orders.rows.filter(([name]) => activityCatalog(plan).get(name)?.activity !== "KILLING")
       .map(([, workers]) => workers));
     const logistics = transferAnalysis(plan).get(u.unit);
@@ -287,7 +288,7 @@ const PlannerOrders = (() => {
     return { scouts, parties, assigned, workers, free: workers - assigned, herders, start, afterActivities: logistics.before,
       freeActives: Math.max(0, actives - ordinary),
       freeWarriors: Math.max(0, warriors - scouts - Math.max(0, ordinary - actives)),
-      shortScouts: Math.max(0, scouts - logistics.movingWarriors),
+      shortScouts: Math.max(0, scouts - logistics.movingWarriors), scoutMounts, availableMounts: logistics.scoutHorses,
       carried: logistics.carried, load, capacity, mode, fallback,
       margin: load == null || capacity == null ? null : capacity - load,
       afterMeal: u.people.People == null && !u.creation ? null : logistics.finalProvs - (u.people.People || 0) - logistics.peopleDelta };
@@ -506,10 +507,14 @@ const PlannerOrders = (() => {
 
   function draftChecks(u, plan, orders = draft(u, plan), t = totals(u, plan, orders)) {
     const checks = [];
-    const add = (section, text) => checks.push({ section, text });
+    const add = (section, text, link) => checks.push({ section, text, link });
     if (!u.new && t.free < 0) add("Activities", `${fmt(-t.free)} workers over budget.`);
     for (const warning of skillWorkerChecks(u, plan, orders)) add("Activities", warning.text);
     if ((!u.new || u.creation) && t.shortScouts) add("Activities", `Scouting needs ${fmt(t.shortScouts)} more warriors after BM transfers.`);
+    if ((!u.new || u.creation) && t.scoutMounts > t.availableMounts) {
+      add("Transfers", `Scouting requests ${fmt(t.scoutMounts)} ${t.scoutMounts === 1 ? "horse" : "horses"}. ${fmt(t.availableMounts)} available after transfers.`,
+          "Review transfers");
+    }
     if (t.parties > 8) add("Activities", `${t.parties} scout parties across the tribe and its elements. The limit is 8.`);
     const herdShortfall = u.herders.total - t.herders;
     if (herdShortfall > 0) add("Activities", `Assign ${fmt(herdShortfall)} more herders to cover the starting herd.`);
@@ -570,12 +575,16 @@ const PlannerOrders = (() => {
   function review(plan) {
     const data = reviews.get(plan);
     const skillOmissions = new Map((data?.skill_omissions || []).map((notice) => [notice.unit, notice]));
+    const newUnits = data?.new_valid_units || [];
     const exportPanel = data ? `
       <div class="pl-export">
         <button type="button" data-pl-action="export" ${data.issues.length || !data.sheets.length ? "disabled" : ""}>Download paste-in workbook</button>
         <button type="button" data-pl-action="review-refresh">Refresh export preview</button>
         <p id="plExportStatus" role="status" hidden></p>
         <p class="muted">${data.exported_at ? (data.changed ? "Draft differs from last export." : "Draft matches last export.") : "Paste the listed ranges into the official orders workbook."}</p>
+        ${newUnits.length ? `<p class="muted">Optional for dropdowns and TNValidator.
+          If these IDs are missing, add them as text at the bottom of column A on the official workbook's
+          <strong>Valid Units</strong> sheet. <strong>${esc(newUnits.join(", "))}</strong></p>` : ""}
         ${data.issues.map((issue) => `<p class="pl-flag"><button type="button" class="pl-inline" data-pl-fix-unit="${esc(issue.unit)}"
           data-pl-section="${esc(issue.section)}" data-pl-fix-row="${issue.row}">${esc(issue.unit)} · ${esc(issue.section)} · row ${issue.row}</button> ${esc(issue.message)}</p>`).join("")}
         ${data.sheets.map(reviewSheet).join("")}
@@ -588,7 +597,9 @@ const PlannerOrders = (() => {
         <p>${fmt(t.assigned)} workers assigned · ${u.plan.scouts.length} scout parties
           ${u.plan.move ? ` · ${esc(u.plan.move.orders)} → ${esc(u.plan.move.end || "?")}` : ""}</p>
         ${skillOmission(skillOmissions.get(u.unit))}
-        ${draftChecks(u, plan, orders, t).map(({ text }) => `<p class="pl-flag">${esc(text)}</p>`).join("")}
+        ${draftChecks(u, plan, orders, t).map(({ section, text, link }) => `<p class="pl-flag">${esc(text)}
+          ${link ? `<button type="button" class="pl-inline" data-pl-fix-unit="${esc(u.unit)}"
+            data-pl-section="${esc(section)}">${esc(link)}</button>` : ""}</p>`).join("")}
         <details><summary>Order details</summary><ul>
           ${orders.rows.map(([activity, workers]) => `<li>${esc(activity)} · ${fmt(workers)} workers</li>`).join("")}
           ${orders.cap != null ? `<li>Keep up to ${fmt(orders.cap)} provisions before movement</li>` : ""}
@@ -843,8 +854,10 @@ const PlannerOrders = (() => {
         document.querySelector("[data-pl-skill]")?.focus();
       } else if (plSection === "GM Actions") {
         [...document.querySelectorAll('textarea[data-pl-text="gm"]')].find((field) => field.value.trim())?.focus();
-      } else {
+      } else if (plFixRow) {
         document.querySelector(`[data-transfer-row="${Number(plFixRow) - 1}"] [data-transfer-field="to"]`)?.focus();
+      } else {
+        document.querySelector('.pl-order-nav [aria-current="true"]')?.focus();
       }
       return true;
     }
