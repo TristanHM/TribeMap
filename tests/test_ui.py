@@ -641,9 +641,12 @@ def test_validate_orders_button_reports_workbook_differences(page):
     wb.save(output)
     wb.close()
 
+    toolbar = page.locator("header .hbtns")
+    button = toolbar.get_by_role("button", name="Validate Orders (.xlsx)", exact=True)
+    assert button.is_hidden()
     page.click("#tabPlanner")
-    page.locator(".pl-order-nav").get_by_role("button", name="Review", exact=True).click()
-    button = page.get_by_role("button", name="Validate Orders (.xlsx)", exact=True)
+    assert toolbar.get_by_role("button", name="Export Orders (.xlsx)", exact=True).is_visible()
+    assert button.is_visible()
     with page.expect_file_chooser() as chooser:
         button.click()
     chooser.value.set_files({"name": "orders.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -654,6 +657,10 @@ def test_validate_orders_button_reports_workbook_differences(page):
     assert row.locator("td").all_text_contents()[-2:] == ["N", "S"]
     assert "MOVEMENT_1" in row.inner_text()
     assert panel.get_by_text("1 workbook order checked against the current plan.").is_visible()
+    assert page.locator('.pl-order-nav [data-pl-section="Review"]').get_attribute("aria-current") == "true"
+    with page.expect_file_chooser() as chooser:
+        panel.get_by_role("button", name="Choose workbook", exact=True).click()
+    chooser.value.set_files([])
 
 
 def test_transfer_buttons_add_draft_rows_without_recipients(page):

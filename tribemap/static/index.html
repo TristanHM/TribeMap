@@ -22,8 +22,10 @@
       <button id="importDirBtn" title="Import every turn report (files named like 0999_906_05_Results.docx) and .wxx map in a folder and the folders inside it">Folder (.docx/.wxx)</button>
       <button id="exportWxx" class="maponly" title="Save the map as shown as a .wxx file that Clan Cartographer and Worldographer can open (known hexes, plus others' info, rivers and resources if those layers are on; never our units or plans)">Export Map (.wxx)</button>
       <button id="exportOrders" class="planneronly" title="Download a paste-in Excel workbook for the selected plan">Export Orders (.xlsx)</button>
+      <button id="validateOrders" class="planneronly" title="Check a filled orders workbook against the selected plan">Validate Orders (.xlsx)</button>
     </div>
     <div id="exportOrdersStatus" class="planneronly muted" role="status" hidden></div>
+    <input type="file" id="validateOrdersFile" accept=".xlsx" hidden>
     <input type="file" id="importFile" accept=".docx,.txt,.wxx" multiple hidden>
     <input type="file" id="importDir" webkitdirectory hidden>
   </header>

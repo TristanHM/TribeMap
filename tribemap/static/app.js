@@ -2240,6 +2240,31 @@ $("exportWxx").onclick = async () => {
   }
 };
 
+$("validateOrders").onclick = () => {
+  const message = $("exportOrdersStatus");
+  message.hidden = Boolean(state.planTurn);
+  if (state.planTurn) $("validateOrdersFile").click();
+  else message.textContent = "Choose a plan before validating orders.";
+};
+
+$("validateOrdersFile").onchange = async ({ target }) => {
+  const file = target.files[0];
+  target.value = "";
+  if (!file) return;
+  const { planTurn, planVariant } = state;
+  const matches = () => state.planner?.turn === planTurn && state.planner?.variant === planVariant;
+  if (planTurn && !matches()) await loadPlanner();
+  if (state.tab !== "planner" || planTurn !== state.planTurn || planVariant !== state.planVariant) return;
+  if (!planTurn || !matches()) {
+    const message = $("exportOrdersStatus");
+    message.textContent = "Open a plan before validating orders.";
+    message.hidden = false;
+    return;
+  }
+  $("exportOrdersStatus").hidden = true;
+  await PlannerOrders.openValidation(file, state.planner);
+};
+
 $("exportOrders").onclick = async () => {
   const button = $("exportOrders"), message = $("exportOrdersStatus");
   const turn = state.planTurn, variant = state.planVariant;

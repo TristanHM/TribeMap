@@ -604,8 +604,7 @@ const PlannerOrders = (() => {
         <option value="plan">Current plan</option>
         ${review?.exported_at ? `<option value="export"${baseline === "export" ? " selected" : ""}>Last export</option>` : ""}
       </select></label>
-      <button type="button" data-pl-action="validate-orders"${disabled}>Validate Orders (.xlsx)</button>
-      <input type="file" id="plValidationFile" accept=".xlsx" hidden>
+      <button type="button" data-pl-action="validate-orders"${disabled}>Choose workbook</button>
       <div role="status">${job?.running ? "Checking " + esc(job.file.name) + "…" :
         job?.error ? `<span class="pl-flag">${esc(job.error)}</span>` : job?.result ? esc(job.file.name) : ""}</div>
       ${job?.result ? validationResults(job.result) : ""}
@@ -637,13 +636,25 @@ const PlannerOrders = (() => {
     }
   }
 
-  function validationInput(event, plan) {
-    if (event.target.id === "plValidationFile") {
-      validateWorkbook(event.target.files[0], plan, document.getElementById("plValidationBaseline").value);
-    } else if (event.target.id === "plValidationBaseline") {
-      const job = validations.get(plan);
-      if (job) validateWorkbook(job.file, plan, event.target.value);
+  async function openValidation(file, plan) {
+    const baseline = document.getElementById("plValidationBaseline")?.value || "plan";
+    if (view !== "Review" || !reviews.has(plan)) {
+      view = "Review";
+      renderPlanner();
+      await loadReview(plan);
     }
+    if (state.planner !== plan || view !== "Review" || !reviews.has(plan)) return;
+    const panel = document.getElementById("plOrderValidation");
+    if (!panel) return;
+    panel.scrollIntoView({ block: "start" });
+    panel.focus({ preventScroll: true });
+    await validateWorkbook(file, plan, baseline);
+  }
+
+  function validationInput(event, plan) {
+    if (event.target.id !== "plValidationBaseline") return;
+    const job = validations.get(plan);
+    if (job) validateWorkbook(job.file, plan, event.target.value);
   }
 
   function review(plan) {
@@ -655,7 +666,7 @@ const PlannerOrders = (() => {
         <button type="button" data-pl-action="export" ${data.issues.length || !data.sheets.length ? "disabled" : ""}>Download paste-in workbook</button>
         <button type="button" data-pl-action="review-refresh">Refresh export preview</button>
         <p id="plExportStatus" role="status" hidden></p>
-        <div id="plOrderValidation">${validator(plan)}</div>
+        <div id="plOrderValidation" tabindex="-1">${validator(plan)}</div>
         <p class="muted">${data.exported_at ? (data.changed ? "Draft differs from last export." : "Draft matches last export.") : "Paste the listed ranges into the official orders workbook."}</p>
         ${newUnits.length ? `<p class="muted">Optional for dropdowns and TNValidator.
           If these IDs are missing, add them as text at the bottom of column A on the official workbook's
@@ -895,7 +906,7 @@ const PlannerOrders = (() => {
         plRemove === undefined && plGmRemove === undefined && plTransferRemove === undefined) return false;
     const u = plan.units.find((candidate) => candidate.unit === unit);
     if (!u) return false;
-    if (plAction === "validate-orders") { document.getElementById("plValidationFile").click(); return true; }
+    if (plAction === "validate-orders") { document.getElementById("validateOrdersFile").click(); return true; }
     if (plAction === "export") { exportDraft(button, plan, document.getElementById("plExportStatus")); return true; }
     if (plAction === "review-refresh") { loadReview(plan); return true; }
     if (plAction === "confirm-skill-omission" || plAction === "restore-skill-reminder") {
@@ -1081,5 +1092,5 @@ const PlannerOrders = (() => {
     if (plSkill !== undefined) refreshEditor(u, plan).querySelector(`[data-pl-skill="${plSkill}"]`).focus();
   }
 
-  return { balance, budget, checks, reportChecks, checkCount, movementCapacity, editor, click, input, submit, flush, loaded, status, exportDraft, validationInput };
+  return { balance, budget, checks, reportChecks, checkCount, movementCapacity, editor, click, input, submit, flush, loaded, status, exportDraft, openValidation, validationInput };
 })();
