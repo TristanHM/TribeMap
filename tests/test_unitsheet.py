@@ -41,6 +41,22 @@ def test_sheet_from_report_and_plan(conn, cfg, terrain):
     assert not any("herders" in t for t in texts)
 
 
+@pytest.mark.parametrize("weight, mounted, walking, expected", [
+    (90500, 0, 120000, "fits within walking capacity 120,000"),
+    (90500, 80000, 120000, "fits within walking capacity 120,000"),
+    (90500, 80000, 90000, "over its walking capacity 90,000: it won't move"),
+])
+def test_mounted_load_checks_also_use_walking_capacity(conn, cfg, terrain, weight, mounted, walking, expected):
+    import json
+
+    conn.execute("UPDATE unit_turn SET carry_json = ?", (json.dumps(
+        {"weight": weight, "mounted": mounted, "walking": walking}),))
+    plans.add(conn, "906-06", "0999", "move", "N", mover="mounted")
+    unit = unitsheet.sheets(conn, terrain, cfg, "906-06")["units"][0]
+    assert unit["mover"] == "mounted"
+    assert any(expected in check["text"] for check in unit["checks"])
+
+
 def test_report_herding_uses_reported_requirement(conn, cfg, terrain):
     conn.execute("UPDATE unit_turn SET activities = '10 herders allocated, 12 actual herders required'")
     unit = unitsheet.sheets(conn, terrain, cfg, "906-06")["units"][0]

@@ -27,6 +27,7 @@ def server(cfg, terrain, sample_file):
     from tribemap.web import create_app
     conn = db.connect(cfg.db_path)
     importer.import_report(conn, cfg, terrain, sample_file)
+    conn.execute("UPDATE unit_turn SET skills_json = json_set(skills_json, '$.For', 10, '$.Tan', 1) WHERE unit = '0999'")
     plans.add(conn, "906-06", "0999", "move", "N")
     conn.close()
     port = free_port()
@@ -128,6 +129,8 @@ def test_new_plan_and_picked_start(page):
     page.select_option("#eMover", "mounted")
     page.click('.pad button[data-dir="NE"]')
     page.wait_for_function("document.querySelector('#eStatus').innerText.includes('27')")
+    page.select_option("#eMover", "wagons")
+    page.wait_for_function("document.querySelector('#eStatus').innerText.includes('of 18 MP used (wagons)')")
     page.click("#editForm button[type=submit]")
     page.wait_for_selector('tr.route[data-route="1999 move"]')
 
@@ -154,6 +157,36 @@ def test_one_tribe_selected_at_a_time(page):
     # editing a faded tribe's route selects that tribe
     page.click('button[data-edit="0999 scout 1"]')
     page.wait_for_selector('#unitPicker button.on[data-select="0999"]')
+
+
+def test_move_arrows_follow_tribe_and_element_selection(page):
+    page.evaluate("""async () => {
+        for (const [unit, direction] of [['0999e1', 'S'], ['1999', 'NE']]) {
+            const response = await fetch('/api/plan/906-06/route', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({draft: {unit, kind: 'move', orders: [direction], start: 'QB 1016'}}),
+            });
+            if (!response.ok) throw new Error(await response.text());
+        }
+        await loadAll(true);
+    }""")
+    arrows = page.locator("#gPlan polyline[marker-end]")
+    assert arrows.count() == 3
+
+    def assert_selected(unit):
+        assert arrows.locator(f'xpath=self::*[@data-unit="{unit}"]').get_attribute("opacity") == "1"
+        background = arrows.locator(f'xpath=self::*[not(@data-unit="{unit}")]').evaluate_all(
+            "(arrows) => arrows.map((arrow) => Number(getComputedStyle(arrow).opacity))")
+        assert len(background) == 2 and all(0 < opacity < 1 for opacity in background)
+
+    for unit in ("0999", "0999e1", "1999"):
+        page.click(f'#unitPicker button[data-select="{unit}"]')
+        assert_selected(unit)
+
+    page.click('tr.route[data-route="0999e1 move"] td:nth-child(2)')
+    page.locator("#map").hover(position={"x": 5, "y": 5})
+    assert_selected("0999e1")
 
 
 def test_auto_plan_button(page):
@@ -507,6 +540,31 @@ def test_transfer_buttons_add_draft_rows_without_recipients(page):
     assert page.locator('.pl-order-nav [data-pl-section="Review"]').get_attribute("aria-current") == "true"
 
 
+def test_planner_worker_shortcuts_respect_shared_skill_limit(page):
+    page.click("#tabPlanner")
+
+    def add_tanning():
+        page.locator("#plAddActivity").fill("Tanning")
+        page.get_by_role("button", name="Add activity", exact=True).click()
+
+    add_tanning()
+    add_tanning()
+    fields = page.get_by_role("spinbutton", name="Tanning workers", exact=True)
+    halves = page.get_by_role("button", name="Tanning: Add half the remaining workers", exact=True)
+    max_buttons = page.get_by_role("button", name="Tanning: Fill up to the worker and skill limits", exact=True)
+    halves.first.click()
+    assert fields.first.input_value() == "5"
+    max_buttons.last.click()
+    assert fields.last.input_value() == "5" and max_buttons.first.is_disabled()
+    assert page.get_by_role("button", name="Tanning: Add one worker", exact=True).first.is_disabled()
+
+    fields.first.fill("1000")
+    assert page.locator("#plDraftChecks").get_by_text("Tanning 1 allows 10 workers", exact=False).is_visible()
+    max_buttons.first.click()
+    assert fields.first.input_value() == "5" and fields.last.input_value() == "5"
+    assert not page.locator("#plDraftChecks").get_by_text("Tanning 1 allows 10 workers", exact=False).count()
+
+
 def test_planner_worker_shortcuts_and_output_estimate(page):
     page.click("#tabPlanner")
     page.locator("#plAddActivity").fill("Forestry")
@@ -518,7 +576,7 @@ def test_planner_worker_shortcuts_and_output_estimate(page):
     assert workers.input_value() == "1"
     page.get_by_role("button", name="Forestry: Add half the remaining workers").click()
     assert workers.input_value() == "1050"
-    page.get_by_role("button", name="Forestry: Add all remaining workers").click()
+    page.get_by_role("button", name="Forestry: Fill up to the worker and skill limits").click()
     assert workers.input_value() == "2100"
     workers.fill("20")
     row = page.locator(".pl-activity-output")

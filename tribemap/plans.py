@@ -94,6 +94,8 @@ def add(conn, turn, unit, kind, orders, party=None, scouts=2, horses=2, mission=
         raise ValueError("no orders given")
     if len(orders) > MAX_ORDERS[kind]:
         raise ValueError(f"{kind} orders are limited to {MAX_ORDERS[kind]} on the orders sheet")
+    if kind == "scout" and mover == "wagons":
+        raise ValueError("wagon movement is only available for unit moves")
     if start:
         start = coords.label(coords.parse(start))
     register(conn, turn, variant)
@@ -210,7 +212,7 @@ class Planned:
 
 
 RE_UNIT = re.compile(r"^\d{4}(?:[a-z]\d+)?$")
-MOVERS = ("scout", "mounted", "foot")
+MOVERS = ("scout", "mounted", "foot", "wagons")
 
 
 def _key(row):
@@ -255,6 +257,8 @@ def draft_row(conn, turn, d, replace=None, variant=MAIN):
     mover = d.get("mover") or None
     if mover and mover not in MOVERS:
         raise ValueError(f"mover must be one of {', '.join(MOVERS)}")
+    if kind == "scout" and mover == "wagons":
+        raise ValueError("wagon movement is only available for unit moves")
     return {"turn": turn, "variant": check_variant(variant), "unit": unit, "kind": kind, "party": party,
             "orders": ",".join(orders),
             "scouts": int(d.get("scouts") or 2) if kind == "scout" else None,
@@ -271,7 +275,7 @@ def unit_movers(cfg):
         return {}
     with open(cfg.units_csv, newline="", encoding="utf-8") as f:
         return {r["unit"].strip(): r["mover"].strip() for r in csv.DictReader(f)
-                if (r.get("unit") or "").strip() and (r.get("mover") or "").strip() in MOVERS}
+                if (r.get("unit") or "").strip() and (r.get("mover") or "").strip() in ("scout", "mounted", "foot")}
 
 
 def set_unit_mover(cfg, unit, mover):
@@ -311,6 +315,11 @@ def evaluate(conn, terrain, cfg, turn, as_of=None, draft=None, replace=None, var
         rows = [r for r in rows if _key(r) not in drop] + [draft]
     out, move_end = [], {}
     usual = unit_movers(cfg)
+    year, month = turn_key(turn)
+    report_positions = positions
+    if any(turn_key(pos["turn"]) >= (year, month) for pos in positions.values()):
+        previous_turn = f"{year}-{month - 1:02d}" if month > 1 else f"{year - 1}-12"
+        report_positions = unit_positions(conn, previous_turn)
 
     def start_of(row, fallback=None):
         if row["start_hex"]:
@@ -330,8 +339,14 @@ def evaluate(conn, terrain, cfg, turn, as_of=None, draft=None, replace=None, var
         if start is None:
             p.error = f"no known position for {row['unit']}: give it a start hex (--from)"
         else:
-            p.route = simulate(start, _orders(row), hexes, edges, terrain,
-                               row["mover"] or usual.get(row["unit"], "foot"), mover_mp=cfg.mover_mp,
+            unit = row["unit"]
+            mover = row["mover"]
+            if not mover:
+                report = report_positions.get(unit)
+                inventory = json.loads(report["inventory_json"] or "{}") if report else {}
+                wagons = inventory.get("Finished Goods", {}).get("Wagon", 0)
+                mover = "wagons" if wagons > 0 else usual.get(unit, "foot")
+            p.route = simulate(start, _orders(row), hexes, edges, terrain, mover, mover_mp=cfg.mover_mp,
                                assumed_cost=cfg.assumed_cost)
             move_end[row["unit"]] = p.route.end
         out.append(p)

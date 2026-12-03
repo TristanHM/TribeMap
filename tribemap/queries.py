@@ -122,10 +122,22 @@ def _later(a, b):
     return a if turn_key(a) >= turn_key(b) else b
 
 
+def unique_labels(labels, *, exclude=()):
+    """Keep the first display spelling of each label, ignoring case and spacing."""
+    seen = {" ".join(label.split()).casefold() for label in exclude}
+    out = []
+    for label in labels:
+        key = " ".join(label.split()).casefold()
+        if key and key not in seen:
+            out.append(label.strip())
+            seen.add(key)
+    return out
+
+
 def knowledge(conn, as_of=None):
     """Returns (hexes: {(gx,gy): HexInfo}, edges: {((gx,gy),dir): {kind: verified}}).
 
-    Edge kinds are river, ford, no_ford; verified is True if any of our own observations reported it.
+    Edge kinds include river, ford, no_ford and pass. The verification flag identifies our own observations.
     """
     hexes, edges = {}, {}
     for o in observations(conn, as_of):
@@ -155,13 +167,16 @@ def knowledge(conn, as_of=None):
                 info.terrain_how = HOW_TO_TERRAIN_HOW.get(o["how"], "scouted")
                 info.terrain_as_of = t
                 info.terrain_provider = None if own else o["provider"]
+        # A WXX resource label joins all deposits in a hex with commas. Read that
+        # format here so existing projects also pick up the individual labels.
+        values = unique_labels(o["value"].split(",")) if k == "resource" and o["party"] == "map" else [o["value"]]
         if not own:
-            info.unverified.append({"kind": k, "value": o["value"], "provider": o["provider"],
+            info.unverified.extend({"kind": k, "value": value, "provider": o["provider"],
                                     "as_of": t, "received": o["received_at"], "how": o["how"],
-                                    "note": o["note"]})
+                                    "note": o["note"]} for value in values)
             continue
         if k == "resource":
-            info.resources.add(o["value"])
+            info.resources.update(values)
         elif k == "item":
             info.items.append(o["value"])
         elif k == "special":

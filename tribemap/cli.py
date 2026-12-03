@@ -204,6 +204,8 @@ def cmd_contact(args, cfg, conn, terrain):
 
 
 def cmd_fix(args, cfg, conn, terrain):
+    if args.kind == "pass" and not args.dir:
+        sys.exit("a mountain pass needs --dir")
     if args.source == "player" and not args.provider:
         sys.exit("--source player needs --provider (who told us)")
     if args.source in ("player", "guess") and not args.turn:
@@ -250,6 +252,8 @@ def route_lines(r):
             cost = f"needs {s.cost}{'*' if s.assumed else ''}, has {s.mp_left}: STOP, terrain glimpsed"
         elif s.result == "river_block":
             cost = "STOP: river, no known ford"
+        elif s.result == "wagon_block":
+            cost = "STOP: wagons cannot enter"
         else:
             cost = "STOP: impassable, terrain seen"
         lines.append(f"    {s.n:2} {s.order:4} {where} {cost}")
@@ -489,10 +493,10 @@ def main(argv=None):
     s.add_argument("mover", nargs="?", choices=["mounted", "foot"])
     s = add("fix", cmd_fix, "record a manual fact (kept in corrections.csv)")
     s.add_argument("hex")
-    s.add_argument("kind", choices=["terrain", "river", "ford", "no_ford", "resource", "special",
+    s.add_argument("kind", choices=["terrain", "river", "ford", "no_ford", "pass", "resource", "special",
                                     "unit_sighting", "nothing_found"])
     s.add_argument("value")
-    s.add_argument("--dir", help="hexside direction for river/ford/no_ford")
+    s.add_argument("--dir", help="hexside direction for river/ford/no_ford/pass")
     s.add_argument("--source", default="manual", choices=["manual", "player", "gm", "guess"])
     s.add_argument("--provider", help="who it came from (for --source player)")
     s.add_argument("--confidence", default="confirmed", choices=["confirmed", "likely", "guess"])
@@ -512,7 +516,7 @@ def main(argv=None):
     s = add("route", cmd_route, "simulate one route over the known map")
     s.add_argument("--from", required=True, help="hex label or unit id")
     s.add_argument("--orders", required=True, help="e.g. N,NE,NE,NW or 'NL' or 'NW,FRR'")
-    s.add_argument("--mover", default="scout", choices=["scout", "mounted", "foot"])
+    s.add_argument("--mover", default="scout", choices=["scout", "mounted", "foot", "wagons"])
     s.add_argument("--mp", type=int, help="override the movement points")
     s.add_argument("--as-of", dest="as_of")
 
@@ -533,7 +537,7 @@ def main(argv=None):
     s.add_argument("orders", help="e.g. N,NE,NE,NW")
     s.add_argument("--party", type=int, help="scout party 1-8 (default: next free)")
     s.add_argument("--from", help="start hex, for a unit with no known position yet")
-    s.add_argument("--mover", choices=["scout", "mounted", "foot"],
+    s.add_argument("--mover", choices=["scout", "mounted", "foot", "wagons"],
                    help="default: foot for moves, scout for scouting")
     s.add_argument("--scouts", type=int, default=2)
     s.add_argument("--horses", type=int, default=2)

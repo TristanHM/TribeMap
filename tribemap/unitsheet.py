@@ -297,10 +297,16 @@ def checks(sheet, cal):
             out.append(_check("info", f"Food for {provs // eaters} turns ({provs:,} provs, {eaters:,} eat)",
                               "1 prov per person per turn (rules.md)"))
     carry, moving = sheet["carry"], sheet["plan"]["move"]
-    cap_key = "mounted" if sheet["mover"] == "mounted" else "walking"
-    cap, weight = carry.get(cap_key), carry.get("weight")
+    weight, mounted, walking = (carry.get(key) for key in ("weight", "mounted", "walking"))
+    fallback = sheet["mover"] == "mounted" and mounted is not None and walking is not None and (
+        mounted == 0 or weight is not None and weight > mounted)
+    how = "mounted" if sheet["mover"] == "mounted" and not fallback else "walking"
+    cap = carry.get(how)
     if cap is not None and weight is not None:
-        how = "mounted" if cap_key == "mounted" else "walking"
+        if moving and fallback and weight <= cap:
+            out.append(_check("warn", f"The move uses mounted capacity {mounted:,}. Weight {weight:,} fits within"
+                              f" walking capacity {cap:,}. Set the move to foot to check its walking range.",
+                              "the report's Weight and CC lines"))
         if weight > cap:
             out.append(_check("warn" if moving else "info",
                               f"Weight {weight:,} is over its {how} capacity {cap:,}"

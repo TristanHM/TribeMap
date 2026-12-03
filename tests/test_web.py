@@ -176,6 +176,43 @@ def test_preview_extend_to_and_next_costs(client):
     assert nxt["S"]["result"] == "ok"
 
 
+def test_wagon_movement_in_saved_routes_and_preview(client, cfg):
+    conn = db.connect(cfg.db_path)
+    try:
+        conn.execute("UPDATE unit_turn SET inventory_json = ? WHERE unit = '0999'",
+                     ('{"Finished Goods": {"Wagon": 1}}',))
+        conn.commit()
+        importer.add_correction(conn, cfg, hex="QB 1015", kind="terrain", value="LCM")
+        plans.set_unit_mover(cfg, "0999", "mounted")
+    finally:
+        conn.close()
+
+    saved = client.get("/api/plan/906-06").json()["routes"]
+    move = next(r for r in saved if r["kind"] == "move")
+    assert (move["mover"], move["mp"], move["end"], move["stop_kind"]) == ("wagons", 18, "QB 1016", "wagon_block")
+    assert "Low Conifer Mountains" in move["stop"]
+    scouts = [r for r in saved if r["kind"] == "scout"]
+    assert all(r["mover"] == "scout" and r["sim"]["start"] == "QB 1016" and r["sim"]["steps"][0]["result"] == "ok"
+               for r in scouts)
+
+    draft = {"unit": "0999", "kind": "move", "orders": []}
+    payload = preview(client, draft=draft).json()
+    assert next(n for n in payload["draft"]["next"] if n["dir"] == "N")["result"] == "wagon_block"
+    payload = preview(client, draft={**draft, "mover": "mounted"}).json()
+    assert next(n for n in payload["draft"]["next"] if n["dir"] == "N")["cost"] == 10
+
+    conn = db.connect(cfg.db_path)
+    try:
+        importer.add_correction(conn, cfg, hex="QB 1016", kind="pass", dir="N", value="")
+        conn.execute("UPDATE unit_turn SET inventory_json = '{}' WHERE unit = '0999'")
+        conn.commit()
+    finally:
+        conn.close()
+    payload = preview(client, draft={**draft, "mover": "wagons"}).json()
+    north = next(n for n in payload["draft"]["next"] if n["dir"] == "N")
+    assert (north["result"], north["cost"], north["mp_left"]) == ("ok", 7, 11)
+
+
 def test_preview_errors(client):
     assert preview(client, draft={"unit": "nope", "kind": "scout"}).status_code == 400
     assert preview(client, draft={"unit": "0999", "kind": "scout", "orders": ["UP"]}).status_code == 400

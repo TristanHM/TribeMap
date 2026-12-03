@@ -6,7 +6,8 @@ Rules used (rules.md; costs from terrain.csv, editable):
   uses the assumed cost and the step is flagged as assumed.
 - A party that can't afford the next hex stops, but sees that hex's terrain (the "one extra hex" glimpse).
 - Rivers block movement except where a ford is known. A hexside reported as "no ford" always blocks.
-- Water and high mountains (IMPASSABLE) can't be entered on land.
+- Wagons use the foot movement allowance and require a pass to enter terrain marked W in Mandate 10.5.
+- Water can't be entered on land. A known mountain pass costs 7 MP (low) or 8 MP (high).
 - "To limit" orders (NL, NEL, ...) repeat the direction until the party stops.
 - Follow orders (FRR, FCL, ...) aren't simulated, but follow_hint() says which way they should start, from the
   river hexsides / water / mountain hexes known next to the hex where the order begins.
@@ -19,6 +20,7 @@ from . import coords
 MOVER_MP = {"scout": 15, "mounted": 27, "foot": 18}
 ASSUMED_COST = 3                      # unknown terrain: assume prairie, as plan_map.py did
 IMPASSABLE = {"O", "UW", "L", "HSM", "ALPS"}
+WAGON_RESTRICTED = {"SW", "JH", "SH", "LCM", "LVM", "LJM", "LSM", "LAM"}
 FOLLOW = {"FCL", "FCR", "FLL", "FLR", "FML", "FMR", "FOL", "FOR", "FRL", "FRR"}
 LIMIT = {"NL": "N", "NEL": "NE", "SEL": "SE", "SL": "S", "SWL": "SW", "NWL": "NW"}
 SCOUT_ORDERS = set(coords.DIRS) | FOLLOW | set(LIMIT)
@@ -96,7 +98,7 @@ class SimStep:
     cost: int | None
     assumed: bool
     mp_left: int
-    result: str        # ok, mp_block, river_block, impassable
+    result: str        # ok, mp_block, river_block, wagon_block, impassable
 
 
 @dataclass
@@ -169,10 +171,17 @@ def river_blocks(edges, h, d):
     return "no_ford" in kinds or ("river" in kinds and "ford" not in kinds)
 
 
+def mountain_pass_cost(edges, h, d, code):
+    if code in MOUNTAINS and "pass" in edges.get(coords.edge(h, d), {}):
+        return 8 if code in IMPASSABLE else 7
+    return None
+
+
 def simulate(start, orders, hexes, edges, terrain, mover="scout", mp=None, mover_mp=None,
              assumed_cost=ASSUMED_COST):
     """Walk a route over the known map. hexes/edges come from queries.knowledge()."""
-    mp = mp if mp is not None else (mover_mp or MOVER_MP)[mover]
+    allowance = "foot" if mover == "wagons" else mover
+    mp = mp if mp is not None else (mover_mp or MOVER_MP)[allowance]
     route = Route(start, list(orders), mover, mp)
     cur, left = start, mp
 
@@ -185,10 +194,14 @@ def simulate(start, orders, hexes, edges, terrain, mover="scout", mp=None, mover
         if river_blocks(edges, cur, d):
             route.steps.append(SimStep(n, order, d, nxt, code, None, False, left, "river_block"))
             return "river"
-        if code in IMPASSABLE:
+        pass_cost = mountain_pass_cost(edges, cur, d, code)
+        if code in IMPASSABLE and pass_cost is None:
             route.steps.append(SimStep(n, order, d, nxt, code, None, False, left, "impassable"))
             return "impassable"
-        cost = terrain.mp(code)
+        if mover == "wagons" and code in WAGON_RESTRICTED and pass_cost is None:
+            route.steps.append(SimStep(n, order, d, nxt, code, None, False, left, "wagon_block"))
+            return f"wagons can't enter {terrain.by_code[code].name} ({coords.label(nxt)})"
+        cost = pass_cost if pass_cost is not None else terrain.mp(code)
         assumed = cost is None
         cost = assumed_cost if assumed else cost
         if cost > left:
@@ -242,9 +255,10 @@ def follow_path(h, order, left, hexes, edges, terrain, assumed_cost=ASSUMED_COST
             break   # the guess would double back: a follow order never retraces its steps
         info = hexes.get(nxt)
         code = info.terrain if info else None
-        cost = terrain.mp(code)
+        pass_cost = mountain_pass_cost(edges, cur, d, code)
+        cost = pass_cost if pass_cost is not None else terrain.mp(code)
         cost = assumed_cost if cost is None else cost
-        if code in IMPASSABLE or cost > left:
+        if (code in IMPASSABLE and pass_cost is None) or cost > left:
             break
         left -= cost
         path.append(nxt)
@@ -331,10 +345,11 @@ def best_route(start, hexes, edges, terrain, value, mover="scout", mp=None, move
             else:
                 info = hexes.get(nxt)
                 code = info.terrain if info else None
-                if code in IMPASSABLE:
+                pass_cost = mountain_pass_cost(edges, cur, d, code)
+                if code in IMPASSABLE and pass_cost is None:
                     consider(score + value(nxt, "glimpsed"), cur, orders)
                 else:
-                    cost = terrain.mp(code)
+                    cost = pass_cost if pass_cost is not None else terrain.mp(code)
                     cost = assumed_cost if cost is None else cost
                     if cost > left:
                         consider(score + value(nxt, "glimpsed"), cur, orders)   # the one-extra-hex glimpse

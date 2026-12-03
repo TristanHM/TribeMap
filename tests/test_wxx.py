@@ -87,3 +87,28 @@ def test_importing_a_map(client, cfg, tmp_path, monkeypatch):
     d = client.get("/api/hex/QB 1016").json()
     assert d["knowledge"] == "full" and any(u["provider"] == "allies" for u in d["unverified"])
     assert (cfg.data_dir / "maps" / "allies.wxx").exists()   # kept for tn rebuild
+
+
+def test_repeated_wxx_notes_show_once_on_map_and_export(client, cfg):
+    from tribemap import db, importer
+
+    h = H("QB 0916")
+    conn = db.connect(cfg.db_path)
+    try:
+        # Simulate a previously imported Cartographer label containing several discoveries.
+        own = wxx.export({h: "PR"}, notes={h: ["Salt", "Coal", "Coal", "COAL"]})
+        reported = wxx.export({h: "PR"}, notes={h: ["Coal", "Iron", "iron"]})
+        importer.import_map(conn, cfg, "own.wxx", own, own=True)
+        importer.import_map(conn, cfg, "ally.wxx", reported)
+    finally:
+        conn.close()
+    data = client.get("/api/map").json()
+    hex_ = next(item for item in data["hexes"] if item["id"] == "QB 0916")
+    assert {note.casefold() for note in hex_["notes"]} == {"salt", "coal"}
+    assert len(hex_["notes"]) == 2
+    assert hex_["unverified_notes"] == ["Iron"]
+
+    detail = client.get("/api/hex/QB 0916").json()
+    assert any(item["value"] == "Coal" and item["provider"] == "ally" for item in detail["unverified"])
+    result = client.post("/api/export-wxx", json={"layers": ["resources", "others"]})
+    assert wxx.read(result.content)["notes"][h] == ["Coal, Salt, Iron"]

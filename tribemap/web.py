@@ -73,6 +73,9 @@ def map_payload(conn, terrain, as_of=None, extra=(), pad=1, cfg=None):
         x, y = centre(h)
         d = {"id": coords.label(h), "x": x, "y": y, "terrain": None, "knowledge": "none"}
         if info:
+            resources = queries.unique_labels(sorted(info.resources))
+            specials = queries.unique_labels(sorted(info.specials))
+            notes = queries.unique_labels(resources + specials + [u for u, _ in info.sightings])
             d.update(
                 terrain=info.terrain, how=info.terrain_how, verified=info.verified, scouted=info.scouted,
                 knowledge=info.knowledge,
@@ -80,14 +83,17 @@ def map_payload(conn, terrain, as_of=None, extra=(), pad=1, cfg=None):
                 age=queries.turns_between(info.last_scouted, now) if info.last_scouted and now else None,
                 fog=queries.fog_alpha(queries.turns_between(info.last_scouted, now))
                 if info.last_scouted and now and info.terrain_how != "manual" else 0,
-                notes=sorted(info.resources) + sorted(info.specials) + [u for u, _ in info.sightings],
-                unverified_notes=[u["value"] for u in info.unverified
-                                  if u["kind"] in ("resource", "special", "unit_sighting")],
+                notes=notes,
+                unverified_notes=queries.unique_labels(
+                    (u["value"] for u in info.unverified if u["kind"] in ("resource", "special", "unit_sighting")),
+                    exclude=notes),
                 has_unverified=bool(info.unverified), conflicts=info.conflicts,
-                specials=sorted(info.specials),
-                unverified_specials=sorted({u["value"] for u in info.unverified if u["kind"] == "special"}),
-                resources=sorted(info.resources),
-                unverified_resources=sorted({u["value"] for u in info.unverified if u["kind"] == "resource"}))
+                specials=specials,
+                unverified_specials=queries.unique_labels(
+                    (u["value"] for u in info.unverified if u["kind"] == "special"), exclude=specials),
+                resources=resources,
+                unverified_resources=queries.unique_labels(
+                    (u["value"] for u in info.unverified if u["kind"] == "resource"), exclude=resources))
         out.append(d)
 
     sides = []
@@ -254,7 +260,8 @@ def wxx_export(conn, as_of, layers):
         if "resources" in layers:
             texts = sorted(info.resources) + sorted(info.specials)
             if others:
-                texts += sorted({u["value"] for u in info.unverified if u["kind"] in ("resource", "special")} - set(texts))
+                texts += sorted({u["value"] for u in info.unverified if u["kind"] in ("resource", "special")})
+            texts = queries.unique_labels(texts)
             if texts:
                 notes[h] = [t.title() if t.isupper() else t for t in texts]
     rivers, fords = [], []

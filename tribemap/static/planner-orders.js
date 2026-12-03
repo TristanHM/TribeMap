@@ -215,6 +215,43 @@ const PlannerOrders = (() => {
   const sum = (values) => values.reduce((total, value) => total + value, 0);
   const parent = (u) => u.kind === "Element" ? (u.parent || u.unit.split("e")[0]) : u.unit;
 
+  function skillWorkerLimits(u, plan, orders) {
+    const tribe = parent(u);
+    const owner = plan.units.find((unit) => unit.unit === tribe) || u;
+    const limited = new Map(Object.entries(plan.skill_info).filter(([code, skill]) =>
+      skill.limited && (owner.skills[code] || 0) < 10).map(([code, skill]) =>
+      [skill.skill.toUpperCase(), { name: skill.skill, level: owner.skills[code] || 0, assigned: 0 }]));
+    const catalog = activityCatalog(plan);
+    const limitFor = ([name, , , fields]) =>
+      limited.get((fields?.activity || catalog.get(name)?.activity || name).trim().toUpperCase());
+    for (const unit of plan.units.filter((unit) => parent(unit) === tribe)) {
+      for (const row of (unit === u ? orders : draft(unit, plan)).rows) {
+        const skill = limitFor(row);
+        if (skill) skill.assigned += row[1];
+      }
+    }
+    return orders.rows.map(limitFor);
+  }
+
+  function workerTargets(current, free, skill) {
+    const skillRoom = skill ? skill.level * 10 - (skill.assigned - current) : Infinity;
+    const max = Math.max(0, Math.min(current + free, skillRoom, 999999999999999));
+    const room = Math.max(0, max - current);
+    return { minus: Math.max(0, current - 1), plus: current + Math.min(1, room),
+      half: current + Math.floor(room / 2), max };
+  }
+
+  const workerLimitText = (skill) => skill
+    ? `${skill.name} ${skill.level}: ${fmt(skill.assigned)} / ${fmt(skill.level * 10)} workers across the tribe` : "";
+
+  function movementCapacity(u, weight) {
+    const { mounted, walking } = u.carry;
+    const fallback = u.mover === "mounted" && mounted != null && walking != null &&
+      (mounted === 0 || (weight != null && weight > mounted));
+    const mode = u.mover === "mounted" && !fallback ? "mounted" : "walking";
+    return { capacity: u.carry[mode], mode, fallback };
+  }
+
   function totals(u, plan, orders = draft(u, plan)) {
     const start = u.inventory["Finished Goods"]?.Provs || 0;
     const scouts = sum(u.plan.scouts.map((party) => party.scouts || 0));
@@ -228,12 +265,13 @@ const PlannerOrders = (() => {
     const parties = sum(plan.units.filter((other) => parent(other) === parent(u)).map((other) => other.plan.scouts.length));
     const herders = sum(orders.rows.filter(([activity]) => activity === "Herding").map(([, quantity]) => quantity));
     const load = u.carry.weight == null ? null : Math.round(u.carry.weight + logistics.weightDelta);
-    const capacity = u.mover === "mounted" ? u.carry.mounted : u.carry.walking;
+    const { capacity, mode, fallback } = movementCapacity(u, load);
     return { scouts, parties, assigned, workers, free: workers - assigned, herders, start, afterActivities: logistics.before,
       freeActives: Math.max(0, actives - ordinary),
       freeWarriors: Math.max(0, warriors - scouts - Math.max(0, ordinary - actives)),
       shortScouts: Math.max(0, scouts - logistics.movingWarriors),
-      carried: logistics.carried, load, capacity, margin: load == null || capacity == null ? null : capacity - load,
+      carried: logistics.carried, load, capacity, mode, fallback,
+      margin: load == null || capacity == null ? null : capacity - load,
       afterMeal: u.people.People == null && !u.creation ? null : logistics.finalProvs - (u.people.People || 0) - logistics.peopleDelta };
   }
 
@@ -258,7 +296,7 @@ const PlannerOrders = (() => {
         ${stat("After activities · est.", fmt(t.afterActivities))}
         ${stat('<button class="pl-inline" type="button" data-pl-section="Transfers">After transfers · est.</button>', fmt(t.carried))}
         ${stat("Load after BM transfers · est.", pounds(t.load))}
-        ${stat("Reported capacity", pounds(t.capacity))}
+        ${stat(t.mode === "mounted" ? "Mounted capacity" : "Walking capacity", pounds(t.capacity))}
         ${stat(t.margin < 0 ? "Estimated excess" : "Estimated spare capacity", pounds(t.margin == null ? null : Math.abs(t.margin)), t.margin < 0)}
       </div>
       <div class="pl-phase">${stat("Provisions after eating · est.", fmt(t.afterMeal), t.afterMeal < 0)}</div>
@@ -319,20 +357,23 @@ const PlannerOrders = (() => {
     const options = activityCatalog(plan);
     const suggestions = [...locationSuggestions(u, plan)];
     const optionNames = [...new Set([...suggestions.map(([name]) => name), ...options.keys()])];
+    const limits = skillWorkerLimits(u, plan, orders);
     const rows = orders.rows.map((row, i) => {
       const [activity, workers, , extra = {}] = row;
       const isQuantity = (extra.activity || options.get(activity)?.activity || "").toUpperCase() === "KILLING";
-      const workerAction = (action, label, description, unavailable = false) => `<button type="button"
+      const targets = workerTargets(workers, t.free, limits[i]);
+      const workerAction = (action, label, description) => `<button type="button"
         data-pl-action="worker-${action}" data-pl-worker-row="${i}"
-        aria-label="${esc(`${activity}: ${description}`)}" title="${esc(description)}"${unavailable ? " disabled" : ""}>${label}</button>`;
+        aria-label="${esc(`${activity}: ${description}`)}" title="${esc(description)}"${targets[action] === workers ? " disabled" : ""}>${label}</button>`;
       const input = numberInput(`${activity} ${isQuantity ? "quantity" : "workers"}`, `data-pl-workers="${i}"`, workers);
       return `<tr>
       <td><strong>${esc(activity)}</strong><small>${esc(outcomes[activity] || options.get(activity)?.outcome || (options.has(activity) ? "" : "Custom activity"))}</small>
       ${activityOptions(activity, extra, i, options)}</td>
       <td class="num">${isQuantity ? input : `<div class="pl-worker-stepper">
-        ${workerAction("minus", "−", "Remove one worker", !workers)}${input}${workerAction("plus", "+", "Add one worker")}</div>
-        <div class="pl-worker-bulk">${workerAction("half", "½", "Add half the remaining workers", t.free < 2)}
-          ${workerAction("max", "Max", "Add all remaining workers", t.free < 1)}</div>`}</td>
+        ${workerAction("minus", "−", "Remove one worker")}${input}${workerAction("plus", "+", "Add one worker")}</div>
+        <div class="pl-worker-bulk">${workerAction("half", "½", "Add half the remaining workers")}
+          ${workerAction("max", "Max", "Fill up to the worker and skill limits")}</div>
+        <small class="muted" data-pl-worker-limit="${i}">${esc(workerLimitText(limits[i]))}</small>`}</td>
       <td>${activityEstimate(row, i, u, plan)}</td>
       <td><button type="button" data-pl-remove="${i}" aria-label="Remove ${esc(activity)}">×</button></td>
     </tr>`;
@@ -424,6 +465,11 @@ const PlannerOrders = (() => {
     const checks = [];
     const add = (section, text) => checks.push({ section, text });
     if (!u.new && t.free < 0) add("Activities", `${fmt(-t.free)} workers over budget.`);
+    for (const skill of new Set(skillWorkerLimits(u, plan, orders))) {
+      if (skill && skill.assigned > skill.level * 10) {
+        add("Activities", `${skill.name} ${skill.level} allows ${fmt(skill.level * 10)} workers across this tribe. Assigned ${fmt(skill.assigned)}.`);
+      }
+    }
     if ((!u.new || u.creation) && t.shortScouts) add("Activities", `Scouting needs ${fmt(t.shortScouts)} more warriors after BM transfers.`);
     if (t.parties > 8) add("Activities", `${t.parties} scout parties across the tribe and its elements. The limit is 8.`);
     const herdShortfall = u.herders.total - t.herders;
@@ -434,7 +480,11 @@ const PlannerOrders = (() => {
     if (orders.rows.some(([name]) => name === "Woodwork · Clubs") && u.where?.terrain && !forest.has(u.where.terrain)) {
       add("Activities", "Clubs using standing timber need a wooded start hex.");
     }
-    if (u.plan.move && t.margin < 0) add("Transfers", `Estimated movement load is ${pounds(-t.margin)} over reported capacity.`);
+    if (u.plan.move && t.margin < 0) {
+      add("Transfers", `Estimated movement load is ${pounds(-t.margin)} over reported ${t.mode} capacity.`);
+    } else if (u.plan.move && t.fallback && t.margin != null) {
+      add("Transfers", "Estimated load fits walking capacity. Set the move to foot to check its walking range.");
+    }
     if (t.afterMeal < 0) add("Transfers", `Estimated shortfall of ${fmt(-t.afterMeal)} provisions after eating. Check yields, transfers and the cap.`);
     const held = plan.held_scouts?.filter((route) => route.unit === u.unit).length || 0;
     if (held) add("Review", `${held} scout order(s) held after a movement change.`);
@@ -613,11 +663,15 @@ const PlannerOrders = (() => {
     if (remainder) {
       const total = totals(u, plan, orders);
       remainder.innerHTML = workerRemainder(u, total);
+      const limits = skillWorkerLimits(u, plan, orders);
+      const targets = orders.rows.map((row, i) => workerTargets(row[1], total.free, limits[i]));
       for (const button of document.querySelectorAll("[data-pl-worker-row]")) {
-        const action = button.dataset.plAction;
-        if (action === "worker-minus") button.disabled = !orders.rows[button.dataset.plWorkerRow][1];
-        if (action === "worker-half") button.disabled = total.free < 2;
-        if (action === "worker-max") button.disabled = total.free < 1;
+        const index = button.dataset.plWorkerRow;
+        const action = button.dataset.plAction.slice("worker-".length);
+        button.disabled = targets[index][action] === orders.rows[index][1];
+      }
+      for (const note of document.querySelectorAll("[data-pl-worker-limit]")) {
+        note.textContent = workerLimitText(limits[note.dataset.plWorkerLimit]);
       }
     }
     for (const detail of document.querySelectorAll("[data-pl-output-row]")) {
@@ -706,10 +760,10 @@ const PlannerOrders = (() => {
     const orders = draft(u, plan);
     if (plAction?.startsWith("worker-")) {
       const index = button.dataset.plWorkerRow;
-      const remaining = Math.max(0, totals(u, plan, orders).free);
-      const deltas = { "worker-minus": -1, "worker-plus": 1, "worker-half": Math.floor(remaining / 2), "worker-max": remaining };
       const row = orders.rows[index];
-      row[1] = Math.min(999999999999999, Math.max(0, row[1] + deltas[plAction]));
+      const limit = skillWorkerLimits(u, plan, orders)[index];
+      const targets = workerTargets(row[1], totals(u, plan, orders).free, limit);
+      row[1] = targets[plAction.slice("worker-".length)];
       document.querySelector(`[data-pl-workers="${index}"]`).value = row[1];
       saveDraft(u, plan, orders);
       refreshBudget(u, plan);
@@ -840,5 +894,5 @@ const PlannerOrders = (() => {
     if (plSkill !== undefined) refreshEditor(u, plan).querySelector(`[data-pl-skill="${plSkill}"]`).focus();
   }
 
-  return { balance, budget, checks, checkCount, editor, click, input, submit, flush, loaded, status, exportDraft };
+  return { balance, budget, checks, checkCount, movementCapacity, editor, click, input, submit, flush, loaded, status, exportDraft };
 })();

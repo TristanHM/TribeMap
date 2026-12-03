@@ -30,7 +30,7 @@ const HEX = [0, 60, 120, 180, 240, 300].map((a) => [Math.cos(a * Math.PI / 180),
 const HOW_LABEL = { scouted: "scouted", glimpsed: "glimpsed from next door", passed: "passed through by a tribe",
                     manual: "our correction", mapped: "from a map file", reported: "unverified", guess: "guess" };
 const RESULT = { ok: "", mp_block: "out of MP: glimpses this hex", river_block: "river, no known ford",
-                 impassable: "impassable" };
+                 wagon_block: "wagons cannot enter", impassable: "impassable" };
 
 // URL parameters (?plan=906-06&asof=906-05&hex=QB 1016) override what this browser remembers.
 const URLP = new URLSearchParams(location.search);
@@ -67,6 +67,16 @@ function esc(s) {
 function poly(x, y, r = 1) { return HEX.map(([dx, dy]) => `${(x + dx * r).toFixed(3)},${(y + dy * r).toFixed(3)}`).join(" "); }
 function pts(list, j = 0) { return list.map(([x, y]) => `${(x + j).toFixed(3)},${(y + j).toFixed(3)}`).join(" "); }
 function nice(n) { return /^[A-Z0-9 ]+$/.test(n) && /[A-Z]/.test(n) ? n.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : n; }
+function distinctLabels(labels, exclude = []) {
+  const key = (label) => label.trim().replace(/\s+/g, " ").toLowerCase();
+  const seen = new Set(exclude.map(key));
+  return labels.filter((label) => {
+    const name = key(label);
+    if (!name || seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  });
+}
 function terrainName(code) { return (state.terrain[code] || {}).name || code; }
 function colour(code) { return (state.terrain[code] || {}).colour || "#dddddd"; }
 function text(x, y, s, size, attrs = "") {
@@ -863,7 +873,7 @@ function drawOldHexes() {
         items.push({ x, y, id, sx: sc * fx, sy: sc });
       }
     }
-    const notes = [...(h.specials || []), ...(h.resources || []).map(nice)];
+    const notes = distinctLabels([...(h.specials || []), ...(h.resources || [])]).map(nice);
     if (notes.length) found.push({ h, note: notes.join(", ") });
   }
   items.push(...joiners());
@@ -990,6 +1000,7 @@ function drawSides() {
   if (L.has("rivers")) {
     for (const e of state.map.sides) {
       if (!e.verified && !L.has("others")) continue;
+      if (!e.kinds.some((kind) => ["river", "ford", "no_ford"].includes(kind))) continue;
       const [a, b] = [e.a, e.b];
       s += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#3b7dd8" stroke-linecap="round"
               stroke-width="${e.verified ? 0.13 : 0.09}" ${e.verified ? "" : `stroke-dasharray="0.2 0.12"`}/>`;
@@ -1025,7 +1036,7 @@ function drawSheets() {
 // always show in full). Selecting a tribe includes its
 // elements. Route colours are given per tribe (party 1 = blue, 2 = red, ...), so only one tribe's routes
 // are ever shown at full strength and 8 colours are enough.
-const FADED = 0.3;   // opacity of scout routes of units that aren't selected
+const FADED = 0.3;   // opacity of background routes
 function tribeOf(u) { return u.slice(0, 4); }
 function allUnits() {
   const s = new Set(state.map ? state.map.units.map((u) => u.unit) : []);
@@ -1152,24 +1163,28 @@ function drawPlan() {
       s += `<polygon points="${poly(o.x, o.y, 0.86)}" fill="none" stroke="#8e44ad" stroke-width="0.07"/>`;
     }
     const focus = state.edit ? (r) => r.draft : state.hiRoute ? (r) => r.name === state.hiRoute : null;
+    const unit = selected();
+    const exactUnit = allUnits().includes(unit) ? unit : null;
     const labelsAt = {};   // stack the labels of routes that end in the same hex
     const scouts = P.routes.filter((r) => r.points && r.kind === "scout");
     const seg = laneTable(scouts.map((r) => r.points));
     for (const r of P.routes) {
       if (!r.points) continue;
-      // only scout routes fade with the unit picker: tribes, elements and their moves always show in full
-      const hi = focus && focus(r), faded = r.kind === "scout" && isFaded(r.unit) && !r.draft, dim = (focus && !hi) || faded;
+      const hi = focus && focus(r);
+      // A move belongs to one unit. Scouts still use the tribe grouping when a tribe is selected.
+      const faded = !r.draft && (r.kind === "move" && exactUnit ? r.unit !== exactUnit && !hi : isFaded(r.unit));
+      const opacity = faded || (focus && !hi) ? FADED : 1;
       if (r.kind === "move") {
         // one line through the hexes, with a single arrowhead on the last step
         if (r.points.length > 1) {
-          s += `<polyline points="${pts(r.points)}" fill="none" stroke="${r.draft ? DRAFT : "#111"}" stroke-linejoin="round"
-                  stroke-width="${hi ? 0.18 : 0.12}" marker-end="url(#arrow)" opacity="${faded ? FADED : dim ? 0.3 : 1}"/>`;
+          s += `<polyline data-unit="${esc(r.unit)}" points="${pts(r.points)}" fill="none" stroke="${r.draft ? DRAFT : "#111"}"
+                  stroke-linejoin="round" stroke-width="${hi ? 0.18 : 0.12}" marker-end="url(#arrow)" opacity="${opacity}"/>`;
         }
         if (r.draft) s += stopMark(r, r.points[r.points.length - 1], 0, DRAFT);
         continue;
       }
       const c = routeColour(r), line = lanePoints(r.points, scouts.indexOf(r), seg), last = line[line.length - 1];
-      s += `<g opacity="${faded ? FADED : dim ? 0.3 : 1}">`;
+      s += `<g opacity="${opacity}">`;
       s += `<polyline points="${pts(line)}" fill="none" stroke="${c}" stroke-linejoin="round" stroke-width="${hi ? 0.13 : 0.065}"
 />`;
       s += `<circle cx="${last[0]}" cy="${last[1]}" r="0.08" fill="${c}"/>`;
@@ -1223,7 +1238,7 @@ function drawEdit() {
       for (const n of E.next) {
         const ok = n.result === "ok";
         const label = n.result === "river_block" ? "river" : n.result === "impassable" ? "✕"
-          : `${n.cost}${n.assumed ? "*" : ""}`;
+          : n.result === "wagon_block" ? "wagons" : `${n.cost}${n.assumed ? "*" : ""}`;
         s += `<circle cx="${n.x}" cy="${n.y}" r="0.24" fill="${ok ? "#ffffff" : "#fde8e8"}" fill-opacity="0.9"
                 stroke="${ok ? "#2d7a2d" : "#b03030"}" stroke-width="0.03" stroke-dasharray="0.05 0.04"/>`;
         s += text(n.x, n.y + 0.07, label, label.length > 3 ? 0.13 : 0.19,
@@ -1497,8 +1512,11 @@ function renderDetail(d) {
   h += `<dt>Last scouted</dt><dd>${esc(d.last_scouted || "never")}</dd>`;
   if (d.first_seen) h += `<dt>First seen</dt><dd>${esc(d.first_seen)}</dd>`;
   h += `</dl>`;
-  const chips = [...d.resources.map((r) => [nice(r), ""]), ...d.specials.map((r) => [r, ""]), ...d.items.map((r) => [r + " (item)", ""])];
-  for (const u of d.unverified) if (["resource", "special"].includes(u.kind)) chips.push([nice(u.value) + "?", "unv"]);
+  const knownLabels = distinctLabels([...d.resources, ...d.specials]);
+  const reportedLabels = d.unverified.filter((u) => ["resource", "special"].includes(u.kind)).map((u) => u.value);
+  const chips = knownLabels.map((name) => [nice(name), ""]);
+  chips.push(...distinctLabels(reportedLabels, knownLabels).map((name) => [nice(name) + "?", "unv"]));
+  chips.push(...d.items.map((item) => [item + " (item)", ""]));
   if (chips.length) h += `<div class="chips">${chips.map(([c, cls]) => `<span class="${cls}">${esc(c)}</span>`).join("")}</div>`;
   if (d.sightings.length) h += `<p>Units seen: ${d.sightings.map((s) => `${esc(s.unit)} (${esc(s.turn)})`).join(", ")}</p>`;
   const sides = Object.entries(d.hexsides);
@@ -1742,7 +1760,8 @@ function fillEditForm() {
   const usual = usualMover(d.unit);
   $("eUsualL").hidden = d.kind !== "move";
   $("eUsual").checked = usual === "mounted";
-  const movers = d.kind === "move" ? [["", `${usual} (unit's usual)`], ["mounted", "mounted"], ["foot", "foot"]]
+  const movers = d.kind === "move" ? [["", `${usual} (unit's usual)`], ["wagons", "with wagons"],
+       ["mounted", "mounted (no wagons)"], ["foot", "foot (no wagons)"]]
     : [["", "scout (default)"], ["scout", "scout"], ["mounted", "mounted"], ["foot", "foot"]];
   $("eMover").innerHTML = movers.map(([v, l]) => `<option value="${v}" ${v === (d.mover || "") ? "selected" : ""}>${l}</option>`).join("");
   $("eStart").value = d.start || "";
@@ -1818,6 +1837,11 @@ function renderEditor() {
   $("editForm").hidden = !state.edit;
   if (!state.edit) return;
   const E = state.edit, r = state.plan && state.plan.routes.find((x) => x.draft);
+  if (E.draft.kind === "move") {
+    const reportedWagons = r?.mover === "wagons" && !E.draft.mover;
+    const usual = usualMover(E.draft.unit);
+    $("eMover").options[0].textContent = reportedWagons ? "with wagons (last report)" : usual + " (unit's usual)";
+  }
   let st = "";
   if (E.error) st = `<span class="err">${esc(E.error)}</span>`;
   else if (r && r.sim) {
@@ -2393,12 +2417,12 @@ $("planSummary").addEventListener("mouseleave", () => { if (!state.edit) { state
 $("planSummary").addEventListener("click", async (e) => {
   const b = e.target.closest("button");
   if (!b) {
-    // clicking a route's row (or a tribe's heading) shows that tribe with its elements
+    // A move row selects its unit. A scout row or heading selects the tribe's scout group.
     if (state.edit) return;
     const row = e.target.closest("tr.route"), head = e.target.closest("h3.group[data-tribe]");
     const r = row && state.plan.routes.find((x) => x.name === row.dataset.route);
-    const tribe = r ? tribeOf(r.unit) : head ? head.dataset.tribe : null;
-    if (tribe) selectUnit(tribe);
+    const unit = r ? (r.kind === "move" ? r.unit : tribeOf(r.unit)) : head?.dataset.tribe;
+    if (unit) selectUnit(unit);
     return;
   }
   if (b.dataset.del || b.dataset.delgroup) {
@@ -2629,7 +2653,7 @@ function checkList(cs) {
 function plannerRow(u) {
   const w = u.where, food = u.inventory["Finished Goods"] ? u.inventory["Finished Goods"].Provs || 0 : 0;
   const eat = u.people.People || 0;
-  const cap = u.mover === "mounted" ? u.carry.mounted : u.carry.walking;
+  const { capacity: cap } = PlannerOrders.movementCapacity(u, u.carry.weight);
   const load = cap ? `${Math.round(100 * (u.carry.weight || 0) / cap)}%` : (u.carry.weight ? "no capacity" : "");
   const mv = u.plan.move;
   return `<tr class="unit${u.unit === state.plUnit ? " on" : ""}" data-plunit="${esc(u.unit)}">
