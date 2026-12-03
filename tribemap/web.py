@@ -433,6 +433,42 @@ def create_app(cfg, project_open=None):
         finally:
             c.close()
 
+    @app.post("/api/planner/{turn}/validate-orders")
+    def validate_orders(turn: str, body: dict = Body(...), variant: str = plans.MAIN):
+        import base64
+        import binascii
+        import json
+
+        from . import order_validation
+
+        def run():
+            t, v = plans.check_turn(turn), plans.check_variant(variant)
+            encoded = body.get("data")
+            if not isinstance(encoded, str) or len(encoded) > (order_validation.MAX_BYTES + 2) // 3 * 4:
+                raise ValueError("Choose an orders workbook under 20 MB.")
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError) as error:
+                raise ValueError("The orders workbook did not arrive intact.") from error
+            baseline = body.get("baseline", "plan")
+            with closing(conn()) as c:
+                if baseline == "plan":
+                    sheets = plans.review(c, t, v)["sheets"]
+                    exported_at = None
+                elif baseline == "export":
+                    export = worksheet.last_export(c, t, v)
+                    if not export:
+                        raise ValueError("This plan variant has no saved export to compare.")
+                    sheets = json.loads(export["snapshot"])["sheets"]
+                    exported_at = export["exported_at"]
+                else:
+                    raise ValueError("Compare with the current plan or its last export.")
+                units = [row["id"] for row in c.execute("SELECT id FROM unit")]
+            result = order_validation.inspect_orders(data, sheets, units, cfg.clan)
+            return {**result, "turn": t, "variant": v, "baseline": baseline, "exported_at": exported_at}
+
+        return guard(run)
+
     @app.post("/api/planner/{turn}/export")
     def export_worksheet(turn: str, body: dict = Body(...), variant: str = plans.MAIN):
         import json

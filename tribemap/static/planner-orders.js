@@ -28,6 +28,7 @@ const PlannerOrders = (() => {
   const endpoint = (plan, suffix) => `/api/planner/${plan.turn}/${suffix}?variant=${encodeURIComponent(plan.variant)}`;
   const pending = new Map();
   const reviews = new WeakMap();
+  const validations = new WeakMap();
 
   function draft(u, plan) {
     const id = key(u, plan);
@@ -120,6 +121,8 @@ const PlannerOrders = (() => {
     store(id + ".pending", { revision: entry.revision, orders });
     transferAnalyses.delete(plan);
     reviews.delete(plan);
+    const validation = validations.get(plan);
+    if (validation?.baseline === "plan" && !validation.running) validations.delete(plan);
     writePending(id, entry);
   }
 
@@ -572,6 +575,77 @@ const PlannerOrders = (() => {
       <button type="button" class="pl-inline" data-pl-action="confirm-skill-omission" data-pl-unit="${unit}">Omit this turn</button></p>`;
   }
 
+  function validationResults(result) {
+    const errors = result.findings.filter((finding) => finding.severity === "error").length;
+    const warnings = result.findings.length - errors;
+    const source = result.baseline === "export" ? "last export" : "current plan";
+    const location = (entry) => entry.sheet + (entry.cell ? "!" + entry.cell : "");
+    const labels = { missing: "Missing from workbook", changed: "Changed", extra: "Workbook only" };
+    return `<p>${fmt(result.checked_orders)} workbook ${result.checked_orders === 1 ? "order" : "orders"} checked against the ${source}.</p>
+      <p>${fmt(errors)} errors · ${fmt(warnings)} warnings · ${fmt(result.differences.length)} differences</p>
+      ${result.findings.length ? `<details open><summary>Workbook checks</summary>
+        <ul class="checks">${result.findings.map((entry) => `<li class="${entry.severity === "error" ? "warn" : "info"}">
+          <strong>${esc(location(entry))}</strong> ${esc(entry.message)}</li>`).join("")}</ul></details>` : ""}
+      ${result.differences.length ? `<details open><summary>Plan comparison</summary>
+        <div class="pl-order-table"><table><thead><tr><th>Location</th><th>Order</th><th>Planned</th><th>Workbook</th></tr></thead>
+          <tbody>${result.differences.map((entry) => `<tr><td>${esc(location(entry))}</td><td>${labels[entry.kind]}
+            ${esc([entry.section, entry.unit, entry.field].filter(Boolean).join(" · "))}</td>
+            <td>${esc(entry.planned ?? "")}</td><td>${esc(entry.workbook ?? "")}</td></tr>`).join("")}</tbody>
+        </table></div></details>` : ""}`;
+  }
+
+  function validator(plan) {
+    const review = reviews.get(plan);
+    const job = validations.get(plan);
+    const baseline = job?.baseline || "plan";
+    const disabled = job?.running ? " disabled" : "";
+    return `<div class="pl-phase">
+      <label>Compare with <select id="plValidationBaseline"${disabled}>
+        <option value="plan">Current plan</option>
+        ${review?.exported_at ? `<option value="export"${baseline === "export" ? " selected" : ""}>Last export</option>` : ""}
+      </select></label>
+      <button type="button" data-pl-action="validate-orders"${disabled}>Validate Orders (.xlsx)</button>
+      <input type="file" id="plValidationFile" accept=".xlsx" hidden>
+      <div role="status">${job?.running ? "Checking " + esc(job.file.name) + "…" :
+        job?.error ? `<span class="pl-flag">${esc(job.error)}</span>` : job?.result ? esc(job.file.name) : ""}</div>
+      ${job?.result ? validationResults(job.result) : ""}
+    </div>`;
+  }
+
+  async function validateWorkbook(file, plan, baseline) {
+    if (!file || !plan) return;
+    const job = { file, baseline, running: true };
+    validations.set(plan, job);
+    const refresh = () => {
+      if (state.planner === plan && view === "Review" && validations.get(plan) === job) {
+        const panel = document.getElementById("plOrderValidation");
+        if (panel) panel.innerHTML = validator(plan);
+      }
+    };
+    refresh();
+    try {
+      if (!/\.xlsx$/i.test(file.name) || file.size > 20 * 1024 * 1024) {
+        throw new Error("Choose an orders .xlsx workbook under 20 MB.");
+      }
+      await flush(plan);
+      job.result = await api(endpoint(plan, "validate-orders"), { json: { baseline, data: await readBase64(file) } });
+    } catch (err) {
+      job.error = err.message;
+    } finally {
+      job.running = false;
+      refresh();
+    }
+  }
+
+  function validationInput(event, plan) {
+    if (event.target.id === "plValidationFile") {
+      validateWorkbook(event.target.files[0], plan, document.getElementById("plValidationBaseline").value);
+    } else if (event.target.id === "plValidationBaseline") {
+      const job = validations.get(plan);
+      if (job) validateWorkbook(job.file, plan, event.target.value);
+    }
+  }
+
   function review(plan) {
     const data = reviews.get(plan);
     const skillOmissions = new Map((data?.skill_omissions || []).map((notice) => [notice.unit, notice]));
@@ -581,6 +655,7 @@ const PlannerOrders = (() => {
         <button type="button" data-pl-action="export" ${data.issues.length || !data.sheets.length ? "disabled" : ""}>Download paste-in workbook</button>
         <button type="button" data-pl-action="review-refresh">Refresh export preview</button>
         <p id="plExportStatus" role="status" hidden></p>
+        <div id="plOrderValidation">${validator(plan)}</div>
         <p class="muted">${data.exported_at ? (data.changed ? "Draft differs from last export." : "Draft matches last export.") : "Paste the listed ranges into the official orders workbook."}</p>
         ${newUnits.length ? `<p class="muted">Optional for dropdowns and TNValidator.
           If these IDs are missing, add them as text at the bottom of column A on the official workbook's
@@ -820,6 +895,7 @@ const PlannerOrders = (() => {
         plRemove === undefined && plGmRemove === undefined && plTransferRemove === undefined) return false;
     const u = plan.units.find((candidate) => candidate.unit === unit);
     if (!u) return false;
+    if (plAction === "validate-orders") { document.getElementById("plValidationFile").click(); return true; }
     if (plAction === "export") { exportDraft(button, plan, document.getElementById("plExportStatus")); return true; }
     if (plAction === "review-refresh") { loadReview(plan); return true; }
     if (plAction === "confirm-skill-omission" || plAction === "restore-skill-reminder") {
@@ -1005,5 +1081,5 @@ const PlannerOrders = (() => {
     if (plSkill !== undefined) refreshEditor(u, plan).querySelector(`[data-pl-skill="${plSkill}"]`).focus();
   }
 
-  return { balance, budget, checks, reportChecks, checkCount, movementCapacity, editor, click, input, submit, flush, loaded, status, exportDraft };
+  return { balance, budget, checks, reportChecks, checkCount, movementCapacity, editor, click, input, submit, flush, loaded, status, exportDraft, validationInput };
 })();

@@ -182,6 +182,57 @@ def test_valid_units_reminder_only_lists_new_ids_referenced_by_paste_in_orders(c
         workbook.close()
 
 
+def test_validate_orders_compares_filled_workbook_to_plan_or_last_export(client):
+    import base64
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    base = "/api/planner/906-06"
+    original = {"cap": 1200, "skills": ["Economics"], "gm": ["Confirm the village."]}
+    assert client.put(base + "/worksheet/0999", json={"revision": 0, "orders": original}).status_code == 200
+    review = client.get(base + "/review").json()
+    exported = client.post(base + "/export", json={"digest": review["digest"]})
+    assert exported.status_code == 200
+    workbook = load_workbook(BytesIO(exported.content))
+    workbook["Tribe_Movement"]["A2"] = "=1+2"
+    workbook["Scout_Movement"].delete_rows(2)
+    workbook["Transfers"]["D2"] = 1300
+    workbook["Transfers"]["E2"] = "AM"
+    workbook["Skill_Attempts"].append(["0999", 1, "ECONOMICS"])
+    workbook["GM Actions"].append(["0999", "An extra instruction."])
+    workbook["GM Actions"]["A4"] = "0999"  # the template can prefill an owner for an empty row
+    auto = workbook.create_sheet("Auto-GM")
+    auto["M2"], auto["N2"], auto["O2"] = "To Clan", "Current Status", "Declaration"
+    auto["M3"], auto["N3"] = "0123", "Neutral"
+    auto["M4"], auto["O4"] = "0124", "TRUCE"
+    file = BytesIO()
+    workbook.save(file)
+    workbook.close()
+    encoded = base64.b64encode(file.getvalue()).decode("ascii")
+
+    def validate(baseline):
+        response = client.post(base + "/validate-orders", json={"data": encoded, "baseline": baseline})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    against_export = validate("export")
+    assert against_export["exported_at"]
+    changes = {(x["kind"], x["sheet"], x["cell"]) for x in against_export["differences"]}
+    assert ("missing", "Scout_Movement", None) in changes
+    assert ("changed", "Transfers", "D2") in changes and ("changed", "Transfers", "E2") in changes
+    assert ("extra", "GM Actions", "A3") in changes
+    assert ("extra", "Auto-GM", "M4") in changes and ("extra", "Auto-GM", "M3") not in changes
+    assert not any(x["sheet"] == "Tribe_Movement" for x in against_export["differences"])
+    assert any(f["cell"] == "B3" and "priority" in f["message"] for f in against_export["findings"])
+
+    assert client.put(base + "/worksheet/0999", json={"revision": 1, "orders": {**original, "cap": 1300}}).status_code == 200
+    against_plan = validate("plan")
+    assert against_plan["baseline"] == "plan"
+    assert not any(x["sheet"] == "Transfers" and x["cell"] == "D2" for x in against_plan["differences"])
+    assert any(x["sheet"] == "Transfers" and x["cell"] == "E2" for x in against_plan["differences"])
+    assert client.post(base + "/validate-orders", json={"data": "bm90IGFuIHhsc3g="}).status_code == 400
+
+
 def test_meta(client):
     m = client.get("/api/meta").json()
     assert m["latest_turn"] == "906-05" and m["turns"] == ["906-05"] and m["plan_turns"] == ["906-06"]

@@ -628,6 +628,34 @@ def test_gm_actions_tab_links_to_other_units_and_keeps_ownership(page):
     ]
 
 
+def test_validate_orders_button_reports_workbook_differences(page):
+    from io import BytesIO
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Tribe_Movement"
+    ws.append(["UnitName", "TRIBE", "FOLLOW_TRIBE", "MovementType", "Hex", "MOVEMENT_1"])
+    ws.append(["=1+2", "0999", None, None, None, "S"])
+    output = BytesIO()
+    wb.save(output)
+    wb.close()
+
+    page.click("#tabPlanner")
+    page.locator(".pl-order-nav").get_by_role("button", name="Review", exact=True).click()
+    button = page.get_by_role("button", name="Validate Orders (.xlsx)", exact=True)
+    with page.expect_file_chooser() as chooser:
+        button.click()
+    chooser.value.set_files({"name": "orders.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             "buffer": output.getvalue()})
+    panel = page.locator("#plOrderValidation")
+    panel.get_by_text("Tribe_Movement!F2", exact=True).wait_for()
+    row = panel.locator("tr").filter(has_text="Tribe_Movement!F2")
+    assert row.locator("td").all_text_contents()[-2:] == ["N", "S"]
+    assert "MOVEMENT_1" in row.inner_text()
+    assert panel.get_by_text("1 workbook order checked against the current plan.").is_visible()
+
+
 def test_transfer_buttons_add_draft_rows_without_recipients(page):
     page.click("#tabPlanner")
     page.locator(".pl-order-nav").get_by_role("button", name="Transfers").click()

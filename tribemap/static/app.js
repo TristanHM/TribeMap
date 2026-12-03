@@ -2961,6 +2961,7 @@ $("planner").addEventListener("click", (e) => {
   }
 });
 $("planner").addEventListener("input", (e) => PlannerOrders.input(e, state.planner, state.plUnit));
+$("planner").addEventListener("change", (e) => PlannerOrders.validationInput(e, state.planner));
 $("planner").addEventListener("submit", async (e) => {
   if (e.target.id !== "plCreateUnit") return PlannerOrders.submit(e, state.planner, state.plUnit);
   e.preventDefault();
