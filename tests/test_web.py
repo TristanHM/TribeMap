@@ -182,6 +182,72 @@ def test_valid_units_reminder_only_lists_new_ids_referenced_by_paste_in_orders(c
         workbook.close()
 
 
+def test_auto_gm_review_export_and_validator(client):
+    import base64
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    path = "/api/planner/906-06"
+    endpoint = path + "/worksheet/0999"
+    auto_gm = {
+        "units": [{"action": "Convert Unit", "timing": "AM", "to": "0999g1"}],
+        "goods_tribe": [{"action": "Create GT Relationship", "timing": "BM", "to": "1999"}],
+        "diplomacy": [{"clan": "0123", "action": ""}],
+        "names": [{"name": "=Name as text"}],
+        "growth": [{"action": "No Growth"}],
+        "villages": [{"hex": "qb1017", "to": "1999"}],
+    }
+    assert client.put(endpoint, json={"revision": 0, "orders": {"auto_gm": auto_gm}}).status_code == 200
+    review = client.get(path + "/review").json()
+    assert [(i["section"], i["group"], i["row"]) for i in review["issues"]] == [("Auto-GM", "diplomacy", 1)]
+    assert client.post(path + "/export", json={"digest": review["digest"]}).status_code == 400
+    auto_gm["diplomacy"][0]["action"] = "Truce"
+    assert client.put(endpoint, json={"revision": 1, "orders": {"auto_gm": auto_gm}}).status_code == 200
+    assert client.post(path + "/create-unit", json={"unit": "1999", "from": "0999"}).status_code == 200
+    review = client.get(path + "/review").json()
+    assert not review["issues"]
+    assert review["new_valid_units"] == ["1999"]
+    sheets = {s.get("section", s["name"]): s for s in review["sheets"] if s["name"] == "Auto-GM"}
+    assert {name: s["paste_at"] for name, s in sheets.items()} == {
+        "Auto-GM": "B3", "Goods Tribe": "H3", "Diplomacy": None, "Unit names": None,
+        "Population growth": None, "Village ownership": None,
+    }
+    assert "column M" in sheets["Diplomacy"]["instructions"]
+
+    exported = client.post(path + "/export", json={"digest": review["digest"]})
+    assert exported.status_code == 200, exported.text
+    with BytesIO(exported.content) as stream:
+        workbook = load_workbook(stream)
+    assert workbook.sheetnames.count("Auto-GM") == 1
+    assert workbook["GM Actions"]["B2"].value == "Please create tribe 1999 before movement."
+    auto = workbook["Auto-GM"]
+    assert tuple(cell.value for cell in auto["B3:F3"][0]) == ("0999", "Convert Unit", "AM", "0999g1", None)
+    assert tuple(cell.value for cell in auto["H3:K3"][0]) == ("0999", "Create GT Relationship", "BM", "1999")
+    assert auto["M3"].value == "0123" and auto["O3"].value == "Truce"
+    assert auto["Q3"].value == "0999" and auto["S3"].data_type == "s"
+    assert auto["S3"].value == "=Name as text"
+    assert auto["U3"].value == "0999" and auto["V3"].value == "No Growth"
+    assert auto["X3"].value == "QB 1017" and auto["Y3"].value == "0999" and auto["Z3"].value == "1999"
+    assert auto["N3"].value is None and auto["R3"].value is None
+
+    # A real workbook can have a different row order and prefilled reference cells.
+    auto["M3"], auto["N3"], auto["O3"] = "0124", "Neutral", None
+    auto["M4"], auto["N4"], auto["O4"] = "0123", "Neutral", "No Truce"
+    auto["R3"] = "Existing name"
+    with BytesIO() as stream:
+        workbook.save(stream)
+        encoded = base64.b64encode(stream.getvalue()).decode("ascii")
+    workbook.close()
+    for baseline in ("plan", "export"):
+        response = client.post(path + "/validate-orders", json={"data": encoded, "baseline": baseline})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert [(d["sheet"], d["section"], d["kind"], d["cell"]) for d in result["differences"]] == [
+            ("Auto-GM", "Diplomacy", "changed", "O4"),
+        ]
+
+
 def test_validate_orders_compares_filled_workbook_to_plan_or_last_export(client):
     import base64
     from io import BytesIO

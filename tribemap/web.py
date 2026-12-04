@@ -520,7 +520,10 @@ def create_app(cfg, project_open=None):
                 if any(u["unit"] == unit and (not u["new"] or u.get("creation")) for u in data["units"]):
                     raise ValueError("This unit already exists in the plan")
                 orders = data["worksheet"].get(unit, {})
-                content = dict(orders.get("orders", {}), creation={"from": source, "name": body.get("name", "")})
+                creation = {"from": source, "name": body.get("name", "")}
+                if len(unit) == 4:
+                    creation["via_gm"] = True
+                content = dict(orders.get("orders", {}), creation=creation)
                 worksheet.save(c, data["turn"], data["variant"], unit, content, orders.get("revision", 0))
                 after_write(c)
                 return {"unit": unit}

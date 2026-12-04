@@ -447,6 +447,8 @@ def sheets(conn, terrain, cfg, turn, variant=plans.MAIN):
     for u in ids:
         row, meta = rows.get(u), units.get(u)
         creation = creations.get(u)
+        if creation and creation.get("via_gm"):
+            creation = dict(creation, gm_action=worksheet.tribe_creation_action(u))
         mine = [p for p in planned if p.row["unit"] == u]
         move = next((p for p in mine if p.row["kind"] == "move"), None)
         start = (row["gx"], row["gy"]) if row and row["gx"] is not None else \

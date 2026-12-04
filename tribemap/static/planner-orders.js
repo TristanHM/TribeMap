@@ -1,6 +1,6 @@
 /* Orders for the selected unit and plan. */
 const PlannerOrders = (() => {
-  const sections = ["Activities", "Transfers", "Skills", "GM Actions", "Review"];
+  const sections = ["Activities", "Transfers", "Skills", "Auto-GM", "GM Actions", "Review"];
   const outcomes = {
     "Hunting": "Provisions",
     "Furrier": "Furs, skins and provisions",
@@ -46,6 +46,7 @@ const PlannerOrders = (() => {
     result.transfers ??= [];
     result.comments ??= [];
     result.research ??= [];
+    result.auto_gm ??= {};
     return result;
   }
 
@@ -479,6 +480,10 @@ const PlannerOrders = (() => {
     return actions.filter((text) => text.trim()).length;
   }
 
+  const generatedGmActions = (plan, unit) => plan.units
+    .filter((candidate) => candidate.creation?.from === unit && candidate.creation.gm_action)
+    .map((candidate) => candidate.creation.gm_action);
+
   function gmSummary(u, plan, orders) {
     const units = new Map(plan.units.map((unit) => [unit.unit, unit]));
     const ids = new Set([...units.keys(), ...Object.keys(plan.worksheet || {})]);
@@ -486,26 +491,79 @@ const PlannerOrders = (() => {
     const links = [];
     for (const id of ids) {
       const owner = units.get(id);
-      const count = gmActionCount(owner ? draft(owner, plan).gm : plan.worksheet[id].orders.gm);
+      const count = gmActionCount(owner ? draft(owner, plan).gm : plan.worksheet[id].orders.gm)
+        + generatedGmActions(plan, id).length;
       if (!count) continue;
       const target = owner
         ? `data-pl-section="GM Actions" data-pl-fix-unit="${esc(id)}"`
         : 'data-pl-section="Review" data-pl-open-sheet="GM Actions"';
       links.push(`<li><button type="button" class="pl-inline" ${target}>${esc(id)} · ${fmt(count)} GM ${count === 1 ? "action" : "actions"}</button></li>`);
     }
-    const empty = gmActionCount(orders.gm) ? "" : `<p class="muted">${links.length
+    const empty = gmActionCount(orders.gm) || generatedGmActions(plan, u.unit).length ? "" : `<p class="muted">${links.length
       ? "No GM actions entered for this unit." : "No GM actions entered in this plan."}</p>`;
     return empty + (links.length ? `<p>GM actions on other units</p><ul>${links.join("")}</ul>` : "");
   }
 
   function gmRows(u, plan, orders) {
     const summary = `<div id="plGmSummary" aria-live="polite">${gmSummary(u, plan, orders)}</div>`;
-    return summary + Object.entries({ gm: "GM action", comments: "Comment", research: "Research attempt" }).map(([field, label]) =>
+    const generated = generatedGmActions(plan, u.unit).map((line) => `<li>${esc(line)}</li>`).join("");
+    const creations = generated ? `<div class="pl-phase"><h4>Planned tribe creation</h4><ul>${generated}</ul></div>` : "";
+    return summary + creations + Object.entries({ gm: "GM action", comments: "Comment", research: "Research attempt" }).map(([field, label]) =>
       `<div class="pl-phase">${orders[field].map((text, i) => `<div class="pl-gm-row">
         <label class="pl-field">${label} ${i + 1}<textarea data-pl-text="${field}" data-pl-line="${i}" rows="3">${esc(text)}</textarea></label>
         <button type="button" data-pl-gm-remove="${i}" data-pl-text="${field}" aria-label="Remove ${label} ${i + 1}">×</button>
         </div>`).join("")}
         <button type="button" data-pl-action="gm-add" data-pl-text="${field}">+ Add ${label}</button></div>`).join("");
+  }
+
+  const timing = ["BM", "AM"];
+  const autoGmGroups = {
+    units: { title: "Unit management", add: "unit order",
+      fields: [["action", "Action", ["Create Unit", "Convert Unit", "Absorb Unit"]], ["timing", "Timing", timing],
+        ["to", "Target unit ID"], ["direction", "Direction", ["Current", "N", "NE", "SE", "S", "SW", "NW"]]] },
+    goods_tribe: { title: "Goods Tribe relationships", add: "relationship",
+      fields: [["action", "Action", ["Create GT Relationship", "Dissolve GT Relationship"]], ["timing", "Timing", timing],
+        ["to", "Subordinate unit ID"]] },
+    diplomacy: { title: "Diplomacy", add: "declaration",
+      fields: [["clan", "Other clan ID"], ["action", "Declaration", ["Truce", "No Truce", "WAR"]]] },
+    names: { title: "Unit name", add: "rename", single: true, fields: [["name", "New name"]] },
+    villages: { title: "Village ownership", add: "village transfer",
+      fields: [["hex", "Village hex"], ["to", "New owner ID"]] },
+  };
+
+  function autoGmRows(u, plan, orders) {
+    const options = `<datalist id="plAutoUnits">${plan.units.map((unit) =>
+      `<option value="${esc(unit.unit)}">${esc(unit.name)}</option>`).join("")}</datalist>`;
+    const groups = Object.entries(autoGmGroups).filter(([group]) => group !== "names" || !u.new)
+      .map(([group, { title, add, fields, single }]) => {
+        const rows = orders.auto_gm[group] || [];
+        return `<section class="pl-phase">
+          <h4>${title}</h4>
+          ${group === "units" ? `<p class="muted">Use Plan a new unit to set up a unit in the Planner before movement.
+            New tribes go through GM Actions. For an adjacent creation or absorption, check the Meeting House requirement.</p>
+            <button type="button" data-pl-action="auto-gm-plan-unit">Plan a new unit</button>` : ""}
+          ${group === "villages" ? '<p class="muted">The new owner must reach the village after movement, before other Auto-GM orders.</p>' : ""}
+          ${rows.map((row, index) => `<div class="pl-auto-row" data-pl-auto-group="${group}" data-pl-auto-index="${index}">
+            ${fields.map(([field, label, choices]) => {
+              const id = `pl-auto-${group}-${index}-${field}`;
+              const attr = `id="${id}" data-pl-auto-field="${field}"`;
+              const value = row[field] || "";
+              const control = choices
+                ? `<select ${attr}><option value="">Choose…</option>${choices.map((choice) =>
+                    `<option ${choice === value ? "selected" : ""}>${esc(choice)}</option>`).join("")}</select>`
+                : `<input ${attr} value="${esc(value)}" ${field === "to" ? 'list="plAutoUnits"' : ""}>`;
+              return `<div class="pl-field"><label for="${id}">${label}</label>${control}</div>`;
+            }).join("")}
+            <button type="button" data-pl-action="auto-gm-remove" aria-label="Remove ${add} ${index + 1}">×</button>
+          </div>`).join("")}
+          ${(single && rows.length) || rows.length >= 100 ? "" : `<button type="button" data-pl-action="auto-gm-add"
+            data-pl-auto-group="${group}">+ Add ${add}</button>`}</section>`;
+      }).join("");
+    return `<p class="muted">Auto-GM orders for <strong>${esc(u.unit)} ${esc(u.name)}</strong>. Review shows how to enter them in the official workbook.</p>
+      ${options}${groups}
+      <section class="pl-phase"><h4>Population growth</h4>
+      <label><input type="checkbox" data-pl-auto-growth ${orders.auto_gm.growth?.length ? "checked" : ""}>
+        No growth this turn</label></section>`;
   }
 
   function draftChecks(u, plan, orders = draft(u, plan), t = totals(u, plan, orders)) {
@@ -558,7 +616,10 @@ const PlannerOrders = (() => {
         ? `<small>Keep at most ${fmt(row[3])} provisions before movement</small>` : "";
       return `<td>${esc(cell)}${label}</td>`;
     }).join("")}</tr>`).join("");
-    return `<details class="pl-export-sheet" data-pl-review-sheet="${esc(sheet.name)}"><summary>${esc(sheet.name)} · ${sheet.rows.length} rows · paste at ${esc(sheet.paste_at)}</summary>
+    const name = sheet.section ? `${sheet.name} · ${sheet.section}` : sheet.name;
+    const entry = sheet.paste_at ? `paste at ${esc(sheet.paste_at)}` : "match rows in the official workbook";
+    return `<details class="pl-export-sheet" data-pl-review-sheet="${esc(name)}"><summary>${esc(name)} · ${sheet.rows.length} rows · ${entry}</summary>
+      ${sheet.instructions ? `<p>${esc(sheet.instructions)}</p>` : ""}
       <div class="pl-order-table"><table><thead><tr>${sheet.headers.map((header) => `<th>${esc(header)}</th>`).join("")}</tr></thead>
         <tbody>${rows}</tbody></table></div></details>`;
   }
@@ -672,7 +733,7 @@ const PlannerOrders = (() => {
           If these IDs are missing, add them as text at the bottom of column A on the official workbook's
           <strong>Valid Units</strong> sheet. <strong>${esc(newUnits.join(", "))}</strong></p>` : ""}
         ${data.issues.map((issue) => `<p class="pl-flag"><button type="button" class="pl-inline" data-pl-fix-unit="${esc(issue.unit)}"
-          data-pl-section="${esc(issue.section)}" data-pl-fix-row="${issue.row}">${esc(issue.unit)} · ${esc(issue.section)} · row ${issue.row}</button> ${esc(issue.message)}</p>`).join("")}
+          data-pl-section="${esc(issue.section)}" data-pl-fix-row="${esc(issue.row)}" data-pl-fix-group="${esc(issue.group)}">${esc(issue.unit)} · ${esc(issue.section)}${issue.row ? ` · row ${issue.row}` : ""}</button> ${esc(issue.message)}</p>`).join("")}
         ${data.sheets.map(reviewSheet).join("")}
       </div>` : '<p class="muted" id="plReviewMessage">Loading export rows…</p>';
     return exportPanel + heldScouts(plan) + plan.units.map((u) => {
@@ -810,6 +871,7 @@ const PlannerOrders = (() => {
       Transfers: () => PlannerTransfers.editor(u, plan, orders, transferAnalysis(plan).get(u.unit)),
       Skills: () => skillRows(u, plan, orders),
       "GM Actions": () => gmRows(u, plan, orders),
+      "Auto-GM": () => autoGmRows(u, plan, orders),
       Review: () => review(plan),
     };
     return `<div class="pl-order-heading"><h3>Draft orders</h3><small class="muted" id="plSaveStatus" role="status">Draft saved with plan</small></div>
@@ -908,6 +970,12 @@ const PlannerOrders = (() => {
     if (!u) return false;
     if (plAction === "validate-orders") { document.getElementById("validateOrdersFile").click(); return true; }
     if (plAction === "export") { exportDraft(button, plan, document.getElementById("plExportStatus")); return true; }
+    if (plAction === "auto-gm-plan-unit") {
+      const form = document.getElementById("plCreateUnit");
+      if (form.hidden) document.getElementById("plShowCreate").click();
+      else form.elements.namedItem("unit").focus();
+      return true;
+    }
     if (plAction === "review-refresh") { loadReview(plan); return true; }
     if (plAction === "confirm-skill-omission" || plAction === "restore-skill-reminder") {
       const tribe = plan.units.find((candidate) => candidate.unit === button.dataset.plUnit);
@@ -941,6 +1009,11 @@ const PlannerOrders = (() => {
         document.querySelector("[data-pl-skill]")?.focus();
       } else if (plSection === "GM Actions") {
         [...document.querySelectorAll('textarea[data-pl-text="gm"]')].find((field) => field.value.trim())?.focus();
+      } else if (plSection === "Auto-GM") {
+        const group = button.dataset.plFixGroup;
+        const field = group === "growth" ? document.querySelector("[data-pl-auto-growth]") :
+          document.querySelector(`[data-pl-auto-group="${CSS.escape(group)}"][data-pl-auto-index="${Number(plFixRow) - 1}"] [data-pl-auto-field]`);
+        (field || document.querySelector('.pl-order-nav [aria-current="true"]'))?.focus();
       } else if (plFixRow) {
         document.querySelector(`[data-transfer-row="${Number(plFixRow) - 1}"] [data-transfer-field="to"]`)?.focus();
       } else {
@@ -972,6 +1045,12 @@ const PlannerOrders = (() => {
     if (plRemove !== undefined) orders.rows.splice(Number(plRemove), 1);
     if (plGmRemove !== undefined) orders[button.dataset.plText].splice(Number(plGmRemove), 1);
     if (plAction === "gm-add") orders[button.dataset.plText].push("");
+    const group = button.closest("[data-pl-auto-group]")?.dataset.plAutoGroup;
+    if (plAction === "auto-gm-add") (orders.auto_gm[group] ??= []).push({});
+    if (plAction === "auto-gm-remove") {
+      orders.auto_gm[group].splice(Number(button.closest("[data-pl-auto-index]").dataset.plAutoIndex), 1);
+      if (!orders.auto_gm[group].length) delete orders.auto_gm[group];
+    }
     const fieldIndex = button.dataset.plActivityIndex;
     if (plAction?.startsWith("output-")) {
       const row = orders.rows[fieldIndex];
@@ -1004,6 +1083,9 @@ const PlannerOrders = (() => {
     const card = refreshEditor(u, plan);
     if (plSection) card.querySelector('[aria-current="true"]').focus({ preventScroll: true });
     if (plAction === "gm-add") card.querySelector(`textarea[data-pl-text="${button.dataset.plText}"][data-pl-line="${orders[button.dataset.plText].length - 1}"]`).focus();
+    if (plAction === "auto-gm-add") {
+      card.querySelector(`[data-pl-auto-group="${group}"][data-pl-auto-index="${orders.auto_gm[group].length - 1}"] [data-pl-auto-field]`)?.focus();
+    }
     if (plAction?.startsWith("output-")) {
       const detail = card.querySelector(`[data-pl-output-row="${fieldIndex}"]`);
       detail.open = true;
@@ -1050,6 +1132,17 @@ const PlannerOrders = (() => {
     const orders = draft(u, plan);
     const { plWorkers, plSkill, plText, plLine, plActivityIndex, plActivityField, plPairCode, plPairQty, plList,
       plOutputField, plOutputIndex } = target.dataset;
+    if (target.matches("[data-pl-auto-growth], [data-pl-auto-field]")) {
+      if (target.matches("[data-pl-auto-growth]")) {
+        if (target.checked) orders.auto_gm.growth = [{ action: "No Growth" }];
+        else delete orders.auto_gm.growth;
+      } else {
+        const { plAutoGroup, plAutoIndex } = target.closest("[data-pl-auto-index]").dataset;
+        orders.auto_gm[plAutoGroup][plAutoIndex][target.dataset.plAutoField] = target.value;
+      }
+      saveDraft(u, plan, orders);
+      return;
+    }
     const transferField = target.dataset.transferField;
     if (transferField) {
       const index = target.closest("[data-transfer-row]").dataset.transferRow;

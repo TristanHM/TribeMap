@@ -168,7 +168,7 @@ def _read_sheet(workbook, spec, goods, skills, findings):
     allowed = set(map(key, spec.fields))
     columns = {key(value): index for index, value in enumerate(header, 1) if index >= spec.start and key(value) in allowed}
     if not set(spec.identity) <= columns.keys():
-        if not spec.section:
+        if not spec.section and (spec.name != "Auto-GM" or any(header[spec.start - 1:])):
             findings.append({"severity": "warning", "sheet": spec.name, "cell": f"A{spec.header}",
                              "message": "Could not recognise the order headers on this sheet."})
         return None
@@ -178,7 +178,7 @@ def _read_sheet(workbook, spec, goods, skills, findings):
 
 
 def _plan_rows(spec, expected, goods, skills):
-    source = expected.get(spec.name) if not spec.section else None
+    source = expected.get((spec.name, spec.section))
     if not source:
         return []
     columns = {key(value): index for index, value in enumerate(source["headers"], 1)}
@@ -320,7 +320,7 @@ def _checks(spec, rows, units, clan_units, goods, skills, activities, directions
 
 def inspect_orders(data, sheets, known_units, clan=None):
     """Validate workbook inputs and compare them with one Planner snapshot."""
-    expected = {sheet["name"]: sheet for sheet in sheets}
+    expected = {(sheet["name"], sheet.get("section", "")): sheet for sheet in sheets}
     goods = unitsheet.transfer_goods_codes()
     skills = {alias.upper(): item["skill"].upper() for short, item in unitsheet.skill_list().items()
               for alias in (short, item["skill"])}

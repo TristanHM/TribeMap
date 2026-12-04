@@ -5,6 +5,25 @@ import math
 import re
 from datetime import datetime, timezone
 
+from . import coords
+
+
+# Columns match the official Auto-GM tab. Keyed sections have entry instructions
+# because the official workbook may already have rows in a different order.
+AUTO_GM_SECTIONS = {
+    "units": (2, "", ("From_Unit", "Action", "Timing", "To_Unit", "NewUnitDirection"), None),
+    "goods_tribe": (8, "Goods Tribe", ("Goods_Tribe", "Action", "Timing", "Subordinate_Unit"), None),
+    "diplomacy": (13, "Diplomacy", ("To Clan", "Current Status", "Declaration"),
+                  "Match the clan in column M and enter the declaration in O. If the clan is missing, add its ID as text in M."),
+    "names": (17, "Unit names", ("UnitNumber", "Unit Current Name", "Unit New Name"),
+              "Match the reported unit in column Q and enter the new name in S."),
+    "growth": (21, "Population growth", ("UnitNumber", "No Growth?"),
+               "Match the unit in column U or add it to an empty row. Enter No Growth in V for this turn."),
+    "villages": (24, "Village ownership", ("VillageHex", "CurrentUnitOwner", "NewUnitOwner"),
+                 "Match the village and current owner in columns X and Y. Enter the new owner in Z."),
+}
+AUTO_GM_COLUMNS = {col: (section, instructions) for col, section, _, instructions in AUTO_GM_SECTIONS.values()}
+
 
 def drafts(conn, turn, variant):
     return {row["unit"]: {"revision": row["revision"], "orders": json.loads(row["data"])}
@@ -30,7 +49,7 @@ def validate(orders):
         raise ValueError("Orders must be an object")
     creation = orders.get("creation")
     if creation is not None and (not isinstance(creation, dict) or not unit_id(creation.get("from")) or
-            not isinstance(creation.get("name", ""), str)):
+            not isinstance(creation.get("name", ""), str) or type(creation.get("via_gm", False)) is not bool):
         raise ValueError("Invalid planned unit")
     for field in ("rows", "transfers", "skills", "gm", "comments", "research"):
         if not isinstance(orders.get(field, []), list):
@@ -66,6 +85,15 @@ def validate(orders):
                 or row.get("external") not in (None, "send", "receive")
                 or any(not isinstance(row.get(key, ""), str) for key in ("to", "good", "notes"))):
             raise ValueError("Invalid transfer row or quantity (maximum 15 digits)")
+    auto_gm = orders.get("auto_gm", {})
+    if not isinstance(auto_gm, dict) or auto_gm.keys() - AUTO_GM_SECTIONS.keys():
+        raise ValueError("Invalid Auto-GM draft")
+    for field, rows in auto_gm.items():
+        if not isinstance(rows, list) or len(rows) > 100 or any(
+            not isinstance(row, dict) or any(not isinstance(value, str) or len(value) > 32767 for value in row.values())
+            for row in rows
+        ):
+            raise ValueError(f"Invalid Auto-GM {field} rows")
     if type(orders.get("skill_omission_confirmed", False)) is not bool:
         raise ValueError("Invalid skill omission confirmation")
     if len(orders.get("skills", [])) > 3:
@@ -124,9 +152,90 @@ def _activity_details(fields, catalogue):
         yield label, workers, codes, extra.get("implements", [])
 
 
+def tribe_creation_action(unit):
+    return f"Please create tribe {unit} before movement."
+
+
+def _auto_gm_values(field, unit, row):
+    action, timing = row.get("action", ""), row.get("timing", "")
+    target = row.get("to", "").strip().lower()
+    if field == "units":
+        direction = row.get("direction", "") or ("Current" if action == "Create Unit" else None)
+        if (action not in ("Create Unit", "Convert Unit", "Absorb Unit") or timing not in ("BM", "AM")
+                or not unit_id(target) or target == unit or direction not in (None, "Current", *coords.DIRS)):
+            raise ValueError("Choose an action, BM or AM and a different, valid target unit ID.")
+        if action == "Create Unit" and len(target) == 4:
+            raise ValueError("Use GM Actions for new tribes so you can include skill transfers.")
+        return [unit, action, timing, target, direction]
+    if field == "goods_tribe":
+        if (action not in ("Create GT Relationship", "Dissolve GT Relationship") or timing not in ("BM", "AM")
+                or not unit_id(target) or target == unit):
+            raise ValueError("Choose a relationship action, BM or AM and a different subordinate unit.")
+        return [unit, action, timing, target]
+    if field == "diplomacy":
+        clan = row.get("clan", "").strip()
+        if not re.fullmatch(r"[0-9]{3,4}", clan) or action not in ("Truce", "No Truce", "WAR"):
+            raise ValueError("Enter a 3- or 4-digit clan ID and choose a declaration.")
+        return [clan, None, action]
+    if field == "names":
+        name = row.get("name", "").strip()
+        if not name:
+            raise ValueError("Enter a new name.")
+        return [unit, None, name]
+    if field == "growth":
+        if action != "No Growth":
+            raise ValueError("Select No Growth for this turn or remove this row.")
+        return [unit, action]
+    hex_pos = coords.try_parse(row.get("hex", ""))
+    if hex_pos is None or not unit_id(target) or target == unit:
+        raise ValueError("Enter a village hex and a different, valid new owner.")
+    return [coords.label(hex_pos), unit, target]
+
+
+def _auto_gm_blocks(saved, issues):
+    blocks = {field: [] for field in AUTO_GM_SECTIONS}
+    seen = set()
+
+    def add(field, unit, index, values):
+        one_per = {"diplomacy": 0, "names": 0, "growth": 0, "villages": 0}.get(field)
+        if field == "units" and values[1] == "Create Unit":
+            one_per = 3
+        if one_per is not None:
+            key = field, values[one_per]
+            if key in seen:
+                issues.append({"unit": unit, "section": "Auto-GM", "row": index, "group": field,
+                               "message": f"Auto-GM already has a {field.replace('_', ' ')} order for {key[1]}."})
+                return
+            seen.add(key)
+        first = AUTO_GM_SECTIONS[field][0]
+        blocks[field].append([None] * (first - 1) + values)
+
+    for unit, draft in sorted(saved.items()):
+        orders = draft["orders"]
+        creation = orders.get("creation")
+        if creation and not creation.get("via_gm"):
+            add("units", unit, None, [creation["from"], "Create Unit", "BM", unit, "Current"])
+        for field, rows in orders.get("auto_gm", {}).items():
+            for index, row in enumerate(rows, 1):
+                try:
+                    if creation and field == "names":
+                        raise ValueError("Name a unit created this turn through GM Actions.")
+                    values = _auto_gm_values(field, unit, row)
+                except ValueError as exc:
+                    issues.append({"unit": unit, "section": "Auto-GM", "row": index, "group": field, "message": str(exc)})
+                    continue
+                add(field, unit, index, values)
+    return [("Auto-GM", [""] * (col - 1) + list(headers), blocks[field], col)
+            for field, (col, _, headers, _) in AUTO_GM_SECTIONS.items()]
+
+
 def blocks(saved, routes, catalogue, goods_codes, skills):
     """The editable worksheet ranges, incomplete orders and generated cap row indices."""
-    activities, transfers, attempts, gm, comments, research, creations, issues = [], [], [], [], [], [], [], []
+    activities, transfers, attempts, gm, comments, research, issues = [], [], [], [], [], [], []
+    for unit, entry in sorted(saved.items()):
+        creation = entry["orders"].get("creation")
+        if creation and creation.get("via_gm"):
+            gm.append([creation["from"], tribe_creation_action(unit)])
     cap_rows = []
     scout_counts = {}
     for r in routes:
@@ -134,8 +243,6 @@ def blocks(saved, routes, catalogue, goods_codes, skills):
             scout_counts[r["unit"]] = scout_counts.get(r["unit"], 0) + r["scouts"]
     for unit in sorted(set(saved) | (set(scout_counts) if saved else set())):
         orders = saved.get(unit, {}).get("orders", {})
-        if creation := orders.get("creation"):
-            creations.append([None, creation["from"], "Create Unit", "BM", unit, "Current"])
         for i, (label, workers, codes, implements) in enumerate(_activity_details(orders.get("rows", []), catalogue), 1):
             if not codes or not all(codes) or codes[0] == "SCOUTING" or not workers:
                 issues.append({"unit": unit, "section": "Activities", "row": i,
@@ -173,11 +280,10 @@ def blocks(saved, routes, catalogue, goods_codes, skills):
          [label for i in range(1, 21) for label in (f"Implement_{i}", f"Imp_{i}_Number")], activities, 2),
         ("Transfers", ["From", "To", "Item", "Quantity", "Transfer_Timing", "Notes"], transfers, 1),
         ("Skill_Attempts", ["TRIBE", "ORDER", "TOPIC"], attempts, 1),
-        ("GM Actions", ["Unit", "What does the GM need to do?"], gm, 1),
+        ("GM Actions", ["Unit", "What does the GM need to do?"], sorted(gm, key=lambda row: row[0]), 1),
         ("Comments", ["Unit", "Message/Notes"], comments, 1),
         ("Research_Attempts", ["TRIBE", "TOPIC"], research, 1),
-        ("Auto-GM", ["", "From_Unit", "Action", "Timing", "To_Unit", "NewUnitDirection"], creations, 2),
-    ]
+    ] + _auto_gm_blocks(saved, issues)
     # Paste only through the last populated column; formula columns are excluded.
     return [(name, headers[:max(len(r) for r in data)], data, col)
             for name, headers, data, col in result if data], issues, cap_rows

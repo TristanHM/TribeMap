@@ -548,6 +548,34 @@ def test_review_checks_scout_mounts_after_valid_bm_and_am_transfers(page, cfg):
     playwright.expect(warning).to_have_count(0)
 
 
+def test_planner_auto_gm_saves_and_reviews_orders(page):
+    page.click("#tabPlanner")
+    nav = page.locator(".pl-order-nav")
+    nav.get_by_role("button", name="Auto-GM", exact=True).click()
+    page.get_by_role("button", name="Plan a new unit").last.click()
+    assert page.locator("#plCreateUnit").is_visible()
+    page.get_by_role("button", name="+ Add declaration", exact=True).click()
+    page.get_by_label("Other clan ID").fill("0123")
+    review = nav.get_by_role("button", name="Review", exact=True)
+    review.click()
+    page.get_by_text("Enter a 3- or 4-digit clan ID and choose a declaration.").wait_for()
+    page.get_by_role("button", name="0999 · Auto-GM · row 1").click()
+    assert page.get_by_label("Other clan ID").evaluate("(input) => input === document.activeElement")
+    page.get_by_label("Declaration", exact=True).select_option("Truce")
+    page.get_by_label("No growth this turn").check()
+    nav.get_by_role("button", name="Activities", exact=True).click()
+    nav.get_by_role("button", name="Auto-GM", exact=True).click()
+    assert page.get_by_label("Other clan ID").input_value() == "0123"
+    review.click()
+    section = page.locator('[data-pl-review-sheet="Auto-GM · Diplomacy"]')
+    section.locator("summary").click()
+    assert section.get_by_text("0123", exact=True).is_visible()
+    assert section.get_by_text("Truce", exact=True).is_visible()
+    assert section.get_by_text("Match the clan in column M", exact=False).is_visible()
+    assert page.locator('[data-pl-review-sheet="Auto-GM · Population growth"]').is_visible()
+    assert not page.errors
+
+
 def test_sidebar_exports_orders_from_the_planner(page):
     from io import BytesIO
     from openpyxl import load_workbook
@@ -612,7 +640,7 @@ def test_gm_actions_tab_links_to_other_units_and_keeps_ownership(page):
       }});
       await loadPlanner();
     }""")
-    assert page.get_by_text("No GM actions entered for this unit.", exact=True).is_visible()
+    assert page.get_by_text("Please create tribe 1999 before movement.", exact=True).is_visible()
     assert page.locator('textarea[data-pl-text="gm"]').count() == 0
     page.get_by_role("button", name="1999 \u00b7 2 GM actions", exact=True).click()
     action = page.get_by_role("textbox", name="GM action 1", exact=True)
@@ -624,6 +652,7 @@ def test_gm_actions_tab_links_to_other_units_and_keeps_ownership(page):
     gm_sheet.locator("tbody").wait_for()
     assert gm_sheet.get_attribute("open") is not None
     assert gm_sheet.locator("tbody tr").all_text_contents() == [
+        "0999Please create tribe 1999 before movement.",
         "1999Confirm the completed meeting house.", "1999Send the Fair prices.", "2999Check the trade offer."
     ]
 

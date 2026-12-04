@@ -2734,6 +2734,7 @@ function renderPlanner() {
         `<option value="${esc(u.unit)}">${esc(u.unit)} ${esc(u.name)}</option>`).join("")}</select></label>
       <label>New unit ID <input name="unit" placeholder="0999e1" required></label>
       <label>Planner name <input name="unitName"></label>
+      <small class="muted">Elements go to Auto-GM. New tribes go to GM Actions. Add skill transfers there if needed.</small>
       <button type="submit">Add before movement</button><span id="plCreateError" class="pl-flag" role="status"></span>
     </form>
     <div class="pl-unit-table"><table class="units"><thead><tr><th>Unit</th><th>Starts in</th><th>Terrain</th><th class="num">People</th>

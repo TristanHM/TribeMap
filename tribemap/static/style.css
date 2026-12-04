@@ -322,6 +322,10 @@ body.planner .maponly, body:not(.planner) .planneronly { display: none !importan
 #planner .pl-gm-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
 #planner .pl-gm-row .pl-field { grid-template-columns: minmax(0, 1fr); }
 #planner .pl-gm-row button { margin-top: 22px; }
+#planner .pl-auto-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: end;
+  margin: 8px 0; padding: 8px; background: var(--bg); border-radius: 5px; }
+#planner .pl-auto-row .pl-field { flex: 1 1 130px; min-width: 0; margin: 0; }
+#planner .pl-auto-row :is(input, select) { width: 100%; min-width: 0; }
 #planner .pl-transfer-phase + .pl-transfer-phase { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
 #planner section.pl-transfer-phase { container-type: inline-size; }
 #planner .pl-transfer-stock-note { margin: 0 0 12px; font-size: 12px; }
