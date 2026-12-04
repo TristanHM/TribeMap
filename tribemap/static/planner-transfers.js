@@ -29,7 +29,7 @@ const PlannerTransfers = (() => {
     const catalogue = plan.goods_catalog || {};
     const stock = new Map(plan.units.map((u) => [u.unit, inventory(u)]));
     const result = new Map(plan.units.map((u) => [u.unit, {
-      stock: {}, incoming: {}, issues: {}, warnings: [], before: 0, carried: 0, finalProvs: 0, peopleDelta: 0, weightDelta: 0,
+      stock: {}, incoming: {}, issues: {}, warnings: [], before: 0, carried: 0, finalProvs: 0, estimatedProvs: 0, peopleDelta: 0, weightDelta: 0,
       reservedWarriors: 0, reservedActives: 0, movingWarriors: 0, scoutHorses: 0, finalStock: null,
     }]));
     const nextTurnGoods = new Map();
@@ -57,6 +57,7 @@ const PlannerTransfers = (() => {
         const good = kind.short.toUpperCase();
         const item = held.get(good) || { label: output.name, section: kind.category };
         change(output.deferred ? deferred : held, good, item, output.qty);
+        if (good === provisions) result.get(u.unit).estimatedProvs += output.qty;
       }
       nextTurnGoods.set(u.unit, deferred);
       result.get(u.unit).before = held.get(provisions).qty;
@@ -150,6 +151,23 @@ const PlannerTransfers = (() => {
           summary.finalStock = held;
         }
       }
+    }
+    const foodPools = new Map();
+    for (const unit of plan.units) {
+      const holder = units.has(unit.goods_tribe) ? unit.goods_tribe : unit.unit;
+      if (!foodPools.has(holder)) foodPools.set(holder, { holder, units: [], eaters: 0, provisions: 0, estimated: 0 });
+      const food = foodPools.get(holder);
+      const ledger = result.get(unit.unit);
+      food.units.push(unit.unit);
+      food.provisions += ledger.finalProvs;
+      food.estimated += ledger.estimatedProvs;
+      const population = unit.people.People ?? (unit.creation ? 0 : null);
+      food.eaters = food.eaters == null || population == null ? null :
+        food.eaters + Math.max(0, population + ledger.peopleDelta);
+      ledger.food = food;
+    }
+    for (const food of foodPools.values()) {
+      food.balance = food.eaters == null ? null : food.provisions - food.eaters;
     }
     return result;
   }

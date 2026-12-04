@@ -186,9 +186,8 @@ def resolve_scout(conn, turn, variant, unit, party, restore):
         conn.commit()
 
 
-def creations(conn, turn, variant):
-    return {unit: entry["orders"]["creation"] for unit, entry in worksheet.drafts(conn, turn, check_variant(variant)).items()
-            if entry["orders"].get("creation")}
+def creations(conn, turn, variant, positions=()):
+    return worksheet.planned_creations(worksheet.drafts(conn, turn, check_variant(variant)), positions)
 
 
 def remove(conn, turn, unit=None, kind=None, party=None, variant=MAIN):
@@ -318,7 +317,6 @@ def evaluate(conn, terrain, cfg, turn, as_of=None, draft=None, replace=None, var
     turn = check_turn(turn)
     hexes, edges = knowledge(conn, as_of)
     positions = unit_positions(conn, as_of)
-    new_units = creations(conn, turn, variant)
     rows = routes(conn, turn, variant)
     if draft:
         drop = {_key(draft)} | ({tuple(replace)} if replace else set())
@@ -330,6 +328,7 @@ def evaluate(conn, terrain, cfg, turn, as_of=None, draft=None, replace=None, var
     if any(turn_key(pos["turn"]) >= (year, month) for pos in positions.values()):
         previous_turn = f"{year}-{month - 1:02d}" if month > 1 else f"{year - 1}-12"
         report_positions = unit_positions(conn, previous_turn)
+    new_units = creations(conn, turn, variant, report_positions)
 
     def start_of(row, fallback=None):
         if row["start_hex"]:
@@ -523,14 +522,19 @@ def _referenced_new_units(blocks, data):
     if not isinstance(data, dict):
         return []
     created = {unit for unit, orders in data["worksheet"].items() if orders.get("creation")}
+    for title, headers, rows, col in blocks:
+        if title == "GM Actions":
+            created.update(unit for row in rows for unit in worksheet.creation_ids(row[1]))
+        if title == "Auto-GM" and col == 2:
+            created.update(row[4] for row in rows if row[2] == "Create Unit")
     if not created:
         return []
     unit_columns = {"TRIBE", "FOLLOW_TRIBE", "From", "To", "Unit", "From_Unit", "To_Unit",
                     "Goods_Tribe", "Subordinate_Unit", "UnitNumber", "CurrentUnitOwner", "NewUnitOwner"}
     used = set()
-    for title, headers, rows, _ in blocks:
+    for title, headers, rows, col in blocks:
         for row in rows:
-            forming = title == "Auto-GM" and headers[1] == "From_Unit" and row[2] == "Create Unit"
+            forming = title == "Auto-GM" and col == 2 and row[2] == "Create Unit"
             used.update(value for header, value in zip(headers, row)
                         if header in unit_columns and value in created and not (forming and header == "To_Unit"))
     return sorted(used)

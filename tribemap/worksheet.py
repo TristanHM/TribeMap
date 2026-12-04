@@ -24,6 +24,15 @@ AUTO_GM_SECTIONS = {
 }
 AUTO_GM_COLUMNS = {col: (section, instructions) for col, section, _, instructions in AUTO_GM_SECTIONS.values()}
 
+CREATE_NOTE = re.compile(
+    r"^\s*(?:please\s+)?create\s+(?:(?:a\s+)?(?:new\s+)?(?:tribe|element|unit|garrison|fleet|courier)\s+)?"
+    r"(\d{4}(?:[a-z]\d+)?)\b", re.IGNORECASE | re.MULTILINE)
+# Only infer a starting hex for a simple pre-movement instruction. Qualified
+# orders can still supply an ID for the reminder without placing a unit.
+_PRE_MOVE_CREATION = re.compile(
+    CREATE_NOTE.pattern + r"(?:[ \t]+(?:before movement|after activities|BM))?[ \t]*[.!]?[ \t]*",
+    re.IGNORECASE)
+
 
 def drafts(conn, turn, variant):
     return {row["unit"]: {"revision": row["revision"], "orders": json.loads(row["data"])}
@@ -33,6 +42,32 @@ def drafts(conn, turn, variant):
 
 def unit_id(value):
     return isinstance(value, str) and re.fullmatch(r"\d{4}(?:[a-z]\d+)?", value)
+
+
+def creation_ids(text):
+    """Recognise explicit creation instructions in GM Actions."""
+    return (match.lower() for match in CREATE_NOTE.findall(text or ""))
+
+
+def planned_creations(saved, positions=()):
+    """Read explicit plans and simple GM instructions from reported units."""
+    creations = {unit: entry["orders"]["creation"] for unit, entry in saved.items()
+                 if entry["orders"].get("creation")}
+    mentioned = {}
+    for source, entry in saved.items():
+        if source not in positions:
+            continue
+        for note in entry["orders"].get("gm", ()):
+            for line in note.splitlines():
+                match = _PRE_MOVE_CREATION.fullmatch(line)
+                if not match:
+                    continue
+                unit = match[1].lower()
+                if unit not in positions and unit[1:4] == source[1:4] and (len(unit) == 4 or unit[:4] == source[:4]):
+                    mentioned.setdefault(unit, set()).add(source)
+    creations.update({unit: {"from": next(iter(sources)), "name": "", "from_note": True}
+                      for unit, sources in mentioned.items() if len(sources) == 1 and unit not in creations})
+    return creations
 
 
 def quantity(n):

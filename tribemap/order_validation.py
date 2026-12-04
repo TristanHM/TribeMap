@@ -22,9 +22,6 @@ NUMBER_FIELDS = {"PEOPLE", "SLAVES", "SPECIALISTS", "QUANTITY", "NOOFSCOUTS", "N
 PREFILLED_SECTIONS = {"GM Actions": "WHATDOESTHEGMNEEDTODO", "Comments": "MESSAGENOTES",
                       "Diplomacy": "DECLARATION", "Unit names": "UNITNEWNAME",
                       "Population growth": "NOGROWTH", "Village ownership": "NEWUNITOWNER"}
-CREATE_NOTE = re.compile(
-    r"^\s*(?:please\s+)?create\s+(?:(?:a\s+)?(?:new\s+)?(?:tribe|element|unit|garrison|fleet|courier)\s+)?"
-    r"(\d{4}(?:[a-z]\d+)?)\b", re.IGNORECASE | re.MULTILINE)
 
 
 def key(value):
@@ -351,8 +348,8 @@ def inspect_orders(data, sheets, known_units, clan=None):
             raise ValueError("No recognised TribeNet order sheets were found in this workbook.")
         creations = {row.values["TOUNIT"] for rows, spec in parsed if spec.name == "Auto-GM" and not spec.section
                      for row in rows or [] if row.values["ACTION"] == "CREATE UNIT" and row.values["TOUNIT"]}
-        creations.update(match.lower() for rows, spec in parsed if spec.name == "GM Actions"
-                         for row in rows or [] for match in CREATE_NOTE.findall(row.values["WHATDOESTHEGMNEEDTODO"]))
+        creations.update(unit for rows, spec in parsed if spec.name == "GM Actions"
+                         for row in rows or [] for unit in worksheet.creation_ids(row.values["WHATDOESTHEGMNEEDTODO"]))
         listed = {unit_id(row[0]) for row in valid if worksheet.unit_id(unit_id(row[0]))}
         clan_units = set(known_units) | creations
         if clan:

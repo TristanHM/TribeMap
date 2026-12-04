@@ -425,7 +425,6 @@ def sheets(conn, terrain, cfg, turn, variant=plans.MAIN):
     plus any unit the plan creates (a move with a start hex and no report yet)."""
     turn, variant = plans.check_turn(turn), plans.check_variant(variant)
     saved_drafts = worksheet.drafts(conn, turn, variant)
-    creations = plans.creations(conn, turn, variant)
     reports = sorted({r[0] for r in conn.execute("SELECT turn FROM source WHERE kind = 'own_report'")},
                      key=turn_key)
     before = [t for t in reports if turn_key(t) < turn_key(turn)]
@@ -433,6 +432,7 @@ def sheets(conn, terrain, cfg, turn, variant=plans.MAIN):
     cal = calendar(turn)
     hexes, edges = knowledge(conn, report_turn)
     positions = unit_positions(conn, report_turn)
+    creations = worksheet.planned_creations(saved_drafts, positions)
     planned, _ = plans.evaluate(conn, terrain, cfg, turn, report_turn, variant=variant)
     movers = plans.unit_movers(cfg)
     rows = {r["unit"]: r for r in conn.execute("SELECT * FROM unit_turn WHERE turn = ?", (report_turn,))}

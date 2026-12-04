@@ -182,6 +182,38 @@ def test_valid_units_reminder_only_lists_new_ids_referenced_by_paste_in_orders(c
         workbook.close()
 
 
+def test_gm_creation_reminder_and_planned_roster(client):
+    from contextlib import closing
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    path = "/api/planner/906-06"
+    notes = ["Please create tribe 1999 before movement.", "Create tribe 2999 after movement.", "Create tribe 3999."]
+    transfers = [{"to": unit, "good": "WARRIORS", "qty": 50, "phase": "BM"} for unit in ("1999", "2999")]
+    assert client.put(path + "/worksheet/0999", json={"revision": 0, "orders": {
+        "gm": notes, "transfers": transfers,
+    }}).status_code == 200
+    units = {unit["unit"]: unit for unit in client.get(path).json()["units"]}
+    assert units["1999"]["creation"]["from_note"]
+    assert units["1999"]["transfer_hexes"]["BM"] == units["0999"]["transfer_hexes"]["BM"]
+    assert "2999" not in units  # the note does not establish a before-movement start
+    response = client.post("/api/plan/906-06/route", json={
+        "draft": {"unit": "1999", "kind": "move", "orders": ["N"]},
+    })
+    assert response.status_code == 200, response.text
+
+    review = client.get(path + "/review").json()
+    assert review["new_valid_units"] == ["1999", "2999"]
+    gm = next(sheet for sheet in review["sheets"] if sheet["name"] == "GM Actions")
+    assert gm["rows"] == [["0999", note] for note in notes]
+    export = client.post(path + "/export", json={"digest": review["digest"]})
+    assert export.status_code == 200, export.text
+    with closing(load_workbook(BytesIO(export.content), read_only=True)) as workbook:
+        rows = workbook["READ ME"].iter_rows(min_col=1, max_col=1, values_only=True)
+        assert ("New unit IDs 1999, 2999",) in list(rows)
+
+
 def test_auto_gm_review_export_and_validator(client):
     import base64
     from io import BytesIO

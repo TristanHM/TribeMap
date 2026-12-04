@@ -28,6 +28,7 @@ const PlannerOrders = (() => {
   const endpoint = (plan, suffix) => `/api/planner/${plan.turn}/${suffix}?variant=${encodeURIComponent(plan.variant)}`;
   const pending = new Map();
   const reviews = new WeakMap();
+  const changedGmActions = new WeakSet();
   const validations = new WeakMap();
 
   function draft(u, plan) {
@@ -120,6 +121,9 @@ const PlannerOrders = (() => {
     Object.assign(entry, { orders, plan, unit: u.unit, error: "" });
     pending.set(id, entry);
     store(id + ".pending", { revision: entry.revision, orders });
+    if (JSON.stringify(orders.gm || []) !== JSON.stringify(plan.worksheet?.[u.unit]?.orders.gm || [])) {
+      changedGmActions.add(plan);
+    }
     transferAnalyses.delete(plan);
     reviews.delete(plan);
     const validation = validations.get(plan);
@@ -295,7 +299,7 @@ const PlannerOrders = (() => {
       shortScouts: Math.max(0, scouts - logistics.movingWarriors), scoutMounts, availableMounts: logistics.scoutHorses,
       carried: logistics.carried, load, capacity, mode, fallback,
       margin: load == null || capacity == null ? null : capacity - load,
-      afterMeal: u.people.People == null && !u.creation ? null : logistics.finalProvs - (u.people.People || 0) - logistics.peopleDelta };
+      food: logistics.food, afterMeal: logistics.food.holder === u.unit ? logistics.food.balance : null };
   }
 
   function balance(u, plan) {
@@ -322,7 +326,8 @@ const PlannerOrders = (() => {
         ${stat(t.mode === "mounted" ? "Mounted capacity" : "Walking capacity", pounds(t.capacity))}
         ${stat(t.margin < 0 ? "Estimated excess" : "Estimated spare capacity", pounds(t.margin == null ? null : Math.abs(t.margin)), t.margin < 0)}
       </div>
-      <div class="pl-phase">${stat("Provisions after eating · est.", fmt(t.afterMeal), t.afterMeal < 0)}</div>
+      <div class="pl-phase">${t.food.holder === u.unit ? stat("Provisions after eating · est.", fmt(t.afterMeal), t.afterMeal < 0) :
+        `<small class="muted">Food reserve is included under Goods Tribe ${esc(t.food.holder)}.</small>`}</div>
       <small class="muted">Load includes estimated output, materials and transfers with known weights. Capacity stays at its reported level.</small>`;
   }
 
@@ -590,7 +595,12 @@ const PlannerOrders = (() => {
     } else if (u.plan.move && t.fallback && t.margin != null) {
       add("Transfers", "Estimated load fits walking capacity. Set the move to foot to check its walking range.");
     }
-    if (t.afterMeal < 0) add("Transfers", `Estimated shortfall of ${fmt(-t.afterMeal)} provisions after eating. Check yields, transfers and the cap.`);
+    if (t.afterMeal < 0) {
+      add("Transfers", `Estimated shortfall of ${fmt(-t.afterMeal)} provisions this turn. Check yields, transfers and the cap.`,
+          "Review food transfers");
+    } else if (t.afterMeal != null && t.afterMeal < t.food.eaters) {
+      add("Transfers", "Estimated reserve covers less than one further turn.", "Review food transfers");
+    }
     const held = plan.held_scouts?.filter((route) => route.unit === u.unit).length || 0;
     if (held) add("Review", `${held} scout order(s) held after a movement change.`);
     const logistics = transferAnalysis(plan).get(u.unit);
@@ -718,6 +728,19 @@ const PlannerOrders = (() => {
     if (job) validateWorkbook(job.file, plan, event.target.value);
   }
 
+  function foodSummary(u, { holder, units, balance, eaters, estimated }) {
+    if (holder !== u.unit) return `<p class="muted">Food reserve is included under Goods Tribe ${esc(holder)}.</p>`;
+    if (balance == null) return '<p class="muted">Food forecast needs a known population.</p>';
+    const remaining = Math.max(0, balance);
+    const turns = eaters ? remaining / eaters : null;
+    const runway = turns == null ? "" : ` · ${turns > 0 && turns < 0.01 ? "&lt;0.01" : fmt(Math.floor(turns * 100) / 100)}
+      further ${turns === 1 ? "turn" : "turns"}`;
+    return `<p class="pl-food-forecast"><strong>${units.length > 1 ? "Goods Tribe food forecast" : "Food forecast"}</strong>
+      · ${fmt(remaining)} provisions after eating · ${fmt(eaters)} eaters${runway}
+      ${estimated ? `<small>Includes ${fmt(estimated)} provisions from estimated activity yields.</small>` : ""}
+      ${units.length > 1 ? `<small>Reported pool includes ${esc(units.join(", "))}.</small>` : ""}</p>`;
+  }
+
   function review(plan) {
     const data = reviews.get(plan);
     const skillOmissions = new Map((data?.skill_omissions || []).map((notice) => [notice.unit, notice]));
@@ -736,13 +759,15 @@ const PlannerOrders = (() => {
           data-pl-section="${esc(issue.section)}" data-pl-fix-row="${esc(issue.row)}" data-pl-fix-group="${esc(issue.group)}">${esc(issue.unit)} · ${esc(issue.section)}${issue.row ? ` · row ${issue.row}` : ""}</button> ${esc(issue.message)}</p>`).join("")}
         ${data.sheets.map(reviewSheet).join("")}
       </div>` : '<p class="muted" id="plReviewMessage">Loading export rows…</p>';
-    return exportPanel + heldScouts(plan) + plan.units.map((u) => {
+    return exportPanel + heldScouts(plan) + `<p class="muted">Food forecasts use planned transfers, provision caps and reported Goods Tribe storage.
+      Reserves use one provision per eater, before population growth or automatic slaughter.</p>` + plan.units.map((u) => {
       const orders = draft(u, plan);
       const t = totals(u, plan, orders);
       return `<section class="pl-review-unit">
         <h4>${esc(u.unit)} ${esc(u.name)}</h4>
         <p>${fmt(t.assigned)} workers assigned · ${u.plan.scouts.length} scout parties
           ${u.plan.move ? ` · ${esc(u.plan.move.orders)} → ${esc(u.plan.move.end || "?")}` : ""}</p>
+        ${foodSummary(u, t.food)}
         ${skillOmission(skillOmissions.get(u.unit))}
         ${draftChecks(u, plan, orders, t).map(({ section, text, link }) => `<p class="pl-flag">${esc(text)}
           ${link ? `<button type="button" class="pl-inline" data-pl-fix-unit="${esc(u.unit)}"
@@ -797,9 +822,19 @@ const PlannerOrders = (() => {
     }
   }
 
+  async function refreshCreationRoster(plan) {
+    if (!changedGmActions.has(plan)) return;
+    const fresh = await api(`/api/planner/${plan.turn}?variant=${encodeURIComponent(plan.variant)}`);
+    if (state.planner !== plan) return;
+    Object.assign(plan, fresh);
+    changedGmActions.delete(plan);
+    transferAnalyses.delete(plan);
+  }
+
   async function loadReview(plan, openSheet) {
     try {
       await flush(plan);
+      await refreshCreationRoster(plan);
       const result = await api(endpoint(plan, "review"));
       reviews.set(plan, result);
       if (state.planner === plan && view === "Review") {
@@ -824,6 +859,7 @@ const PlannerOrders = (() => {
     message.classList.remove("pl-flag");
     try {
       await flush(plan);
+      await refreshCreationRoster(plan);
       const review = fresh ? await api(endpoint(plan, "review")) : reviews.get(plan);
       if (!review) throw new Error("Refresh Review to load the export rows.");
       if (review.issues.length || !review.sheets.length) {

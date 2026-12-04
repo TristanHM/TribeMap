@@ -548,6 +548,64 @@ def test_review_checks_scout_mounts_after_valid_bm_and_am_transfers(page, cfg):
     playwright.expect(warning).to_have_count(0)
 
 
+def test_review_forecasts_food_for_tribe_created_in_gm_actions(page, cfg):
+    with db.connect(cfg.db_path) as conn:
+        conn.execute("UPDATE unit_turn SET inventory_json = json_set(inventory_json, '$.Finished Goods', json(?))",
+                     ('{"Provs":500}',))
+    page.click("#tabPlanner")
+    nav = page.locator(".pl-order-nav")
+    page.evaluate("""async () => {
+      const path = "/api/planner/906-06";
+      const transfers = [["Warriors", 50], ["Actives", 50], ["Provs", 60]].map(([good, qty]) =>
+        ({to: "1999", good, qty, phase: "BM"}));
+      await api(path + "/worksheet/0999", {method:"PUT", json:{revision:0, orders:{transfers}}});
+      await api(path + "/worksheet/1999", {method:"PUT", json:{revision:0, orders:{skills:["Hunting","Diplomacy"]}}});
+      await loadPlanner();
+    }""")
+    nav.get_by_role("button", name="GM Actions", exact=True).click()
+    page.get_by_role("button", name="+ Add GM action", exact=True).click()
+    page.get_by_label("GM action 1", exact=True).fill("Please create tribe 1999 before movement.")
+    nav.get_by_role("button", name="Review", exact=True).click()
+    recipient = page.locator(".pl-review-unit").filter(has=page.get_by_role("heading", name="1999", exact=True))
+    playwright.expect(recipient).to_contain_text("Estimated shortfall of 40 provisions this turn.")
+    playwright.expect(page.get_by_text("Optional for dropdowns and TNValidator.", exact=False)).to_contain_text("1999")
+    playwright.expect(page.get_by_role("button", name="Download paste-in workbook")).to_be_enabled()
+
+    page.evaluate("""async () => {
+      const path = "/api/planner/906-06";
+      const sender = (await api(path)).worksheet["0999"];
+      sender.orders.transfers[2].qty = 150;
+      await api(path + "/worksheet/0999", {method:"PUT", json:sender});
+      await loadPlanner();
+    }""")
+    playwright.expect(recipient).to_contain_text("50 provisions after eating")
+    playwright.expect(recipient).to_contain_text("0.5 further turns")
+    playwright.expect(recipient).to_contain_text("Estimated reserve covers less than one further turn.")
+    page.evaluate("""async () => {
+      const path = "/api/planner/906-06";
+      const recipient = (await api(path)).worksheet["1999"];
+      recipient.orders.cap = 120;
+      await api(path + "/worksheet/1999", {method:"PUT", json:recipient});
+      await loadPlanner();
+    }""")
+    playwright.expect(recipient).to_contain_text("20 provisions after eating")
+
+    # A reported Goods Tribe feeds both units from the same pool.
+    page.evaluate("""() => {
+      const plan = state.planner;
+      state.planner = {...plan, units: plan.units.map(unit => unit.unit === "1999"
+        ? {...unit, goods_tribe: "0999"} : unit)};
+      renderPlanner();
+    }""")
+    holder = page.locator(".pl-review-unit").filter(has=page.get_by_role("heading", name="0999", exact=True))
+    playwright.expect(holder).to_contain_text("Goods Tribe food forecast")
+    playwright.expect(holder).to_contain_text("3,200 eaters")
+    playwright.expect(holder).to_contain_text("shortfall of 2,700 provisions")
+    playwright.expect(recipient).to_contain_text("Food reserve is included under Goods Tribe 0999.")
+    assert "shortfall" not in recipient.inner_text()
+    assert not page.errors
+
+
 def test_planner_auto_gm_saves_and_reviews_orders(page):
     page.click("#tabPlanner")
     nav = page.locator(".pl-order-nav")
